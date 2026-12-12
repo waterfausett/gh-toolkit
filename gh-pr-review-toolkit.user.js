@@ -1744,24 +1744,34 @@
     flash(entry.el);
   };
 
-  // Never unmarks. The jump waits a frame for GitHub to collapse the file it just marked, and starts after that file rather than
-  // at the top of the screen, since the tree's selection may be further down.
+  const MARK_SETTLE_TIMEOUT_MS = 1500;
+
+  // Alt+V then Alt+N, except that it never unmarks. The jump waits until the control shows the file as viewed (the newer diff's
+  // button flips aria-pressed some time after the click) and GitHub has collapsed it, so Alt+N sees the page a person would.
   const markViewedAndNext = () => {
-    const { entry, control, name } = currentViewedControl();
+    const { control, name } = currentViewedControl();
     if (!control) return;
-    if (!isViewed(control)) {
-      control.click();
-      toast(`Marked ${name} viewed`);
+    if (isViewed(control)) {
+      stepUnviewed(1);
+      return;
     }
-    requestAnimationFrame(() => stepUnviewed(1, entry.el));
+    control.click();
+    toast(`Marked ${name} viewed`);
+    const started = Date.now();
+    const jump = () => {
+      if (!isViewed(control) && control.isConnected && Date.now() - started < MARK_SETTLE_TIMEOUT_MS) {
+        setTimeout(jump, 50);
+        return;
+      }
+      requestAnimationFrame(() => requestAnimationFrame(() => stepUnviewed(1)));
+    };
+    jump();
   };
 
-  // From is a file just marked viewed: the newer diff's button may not show it yet, so it is skipped by hand.
-  const stepUnviewed = (direction, from = null) => {
+  const stepUnviewed = (direction) => {
     const entries = renderedFiles();
-    const fromIndex = from ? entries.findIndex(({ el }) => el === from) : -1;
-    const current = fromIndex >= 0 ? fromIndex : topFileIndex(entries);
-    const flags = entries.map(({ el, path }) => el !== from && isUnviewed(el) && !collapsedByRule(path));
+    const current = topFileIndex(entries);
+    const flags = entries.map(({ el, path }) => isUnviewed(el) && !collapsedByRule(path));
     const target = entries[nextFlaggedIndex(flags, direction > 0 ? current : Math.max(current, 0), direction)];
     if (!target) {
       const hasControls = entries.some(({ el }) => el.querySelector(VIEWED_CONTROL_SEL));
