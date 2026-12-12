@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.18.1
+// @version      0.19.0
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -40,6 +40,7 @@
       stats: true,
       changedFilter: true,
       nextUnviewed: true,
+      toggleViewed: true,
       copyPermalink: true,
       checksTab: false,
       reviewButton: true,
@@ -117,6 +118,7 @@
         { key: "nav", label: "Always-visible tab nav", hint: "Alt+1–4" },
         { key: "threads", label: "Unresolved thread navigator", hint: "Alt+J / Alt+K" },
         { key: "nextUnviewed", label: "Jump to next / previous unviewed file", hint: "Alt+N / Alt+Shift+N" },
+        { key: "toggleViewed", label: "Toggle Viewed on the current file", hint: "Alt+V / Alt+Shift+V", note: "The file selected in the tree if it's on screen, else the file at the top. Alt+Shift+V marks it and jumps to the next unviewed file" },
         { key: "changedFilter", label: "\"Changed since viewed\" in the file filter" },
         { key: "reviewButton", label: "Review button", hint: "Alt+R", note: "Opens GitHub's review dialog, going to Files first if needed" },
         { key: "filePalette", label: "Quick file jump", hint: "Alt+P", note: "Fuzzy-find a file in this PR and jump to it" },
@@ -1692,14 +1694,83 @@
   // Jumps land a file below the sticky headers, so "current" tolerates that offset.
   const CURRENT_FILE_TOLERANCE_PX = 80;
 
-  const stepUnviewed = (direction) => {
+  // fileEntries can return a wrapper around several files; only the innermost entries are single files.
+  const renderedFiles = () => {
     const rendered = fileEntries().filter(({ el }) => el.getClientRects().length);
-    // fileEntries can return a wrapper around several files; only the innermost entries are single files.
-    const entries = rendered
+    return rendered
       .filter(({ el }) => !rendered.some((other) => other.el !== el && el.contains(other.el)))
       .sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  };
+
+  const topFileIndex = (entries) => {
     const threshold = Math.max(CURRENT_FILE_TOLERANCE_PX, stickyTop() + STICKY_GAP_PX + 2);
-    const current = entries.findLastIndex(({ el }) => el.getBoundingClientRect().top <= threshold);
+    return entries.findLastIndex(({ el }) => el.getBoundingClientRect().top <= threshold);
+  };
+
+  const onScreen = (el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.bottom > stickyTop() && rect.top < innerHeight;
+  };
+
+  // The file selected in the tree wins while it is on screen: a short file near the end can't be scrolled to the top.
+  const currentFile = () => {
+    const entries = renderedFiles();
+    const selected = document.querySelector("[role='tree'] [role='treeitem'][aria-current='true'], [role='tree'] [role='treeitem'][aria-selected='true']");
+    const path = selected && !isTreeFolder(selected) ? treePath(selected) : null;
+    const picked = path && entries.find((entry) => entry.path === path);
+    if (picked && onScreen(picked.el)) return picked;
+    const top = entries[topFileIndex(entries)];
+    if (top) return top;
+    return entries.find(({ el }) => onScreen(el)) ?? null;
+  };
+
+  const currentViewedControl = () => {
+    const entry = currentFile();
+    if (!entry) {
+      toast("No file on screen");
+      return {};
+    }
+    const control = entry.el.querySelector(VIEWED_CONTROL_SEL);
+    if (!control) toast("Couldn't find this file's Viewed control");
+    return { entry, control, name: entry.path.split("/").pop() };
+  };
+
+  const toggleCurrentViewed = () => {
+    const { entry, control, name } = currentViewedControl();
+    if (!control) return;
+    const wasViewed = isViewed(control);
+    control.click();
+    toast(wasViewed ? `Unmarked ${name} as viewed` : `Marked ${name} viewed`);
+    flash(entry.el);
+  };
+
+  const MARK_SETTLE_TIMEOUT_MS = 1500;
+
+  // Alt+V then Alt+N, except that it never unmarks. The jump waits until the control shows the file as viewed (the newer diff's
+  // button flips aria-pressed some time after the click) and GitHub has collapsed it, so Alt+N sees the page a person would.
+  const markViewedAndNext = () => {
+    const { control, name } = currentViewedControl();
+    if (!control) return;
+    if (isViewed(control)) {
+      stepUnviewed(1);
+      return;
+    }
+    control.click();
+    toast(`Marked ${name} viewed`);
+    const started = Date.now();
+    const jump = () => {
+      if (!isViewed(control) && control.isConnected && Date.now() - started < MARK_SETTLE_TIMEOUT_MS) {
+        setTimeout(jump, 50);
+        return;
+      }
+      requestAnimationFrame(() => requestAnimationFrame(() => stepUnviewed(1)));
+    };
+    jump();
+  };
+
+  const stepUnviewed = (direction) => {
+    const entries = renderedFiles();
+    const current = topFileIndex(entries);
     const flags = entries.map(({ el, path }) => isUnviewed(el) && !collapsedByRule(path));
     const target = entries[nextFlaggedIndex(flags, direction > 0 ? current : Math.max(current, 0), direction)];
     if (!target) {
@@ -3127,6 +3198,8 @@
     { keys: ["Alt", "1–4"], label: "Conversation, Commits, Checks, Files", feature: "nav" },
     { keys: ["Alt", "N"], label: "Next unviewed file", feature: "nextUnviewed", filesOnly: true },
     { keys: ["Alt", "Shift", "N"], label: "Previous unviewed file", feature: "nextUnviewed", filesOnly: true },
+    { keys: ["Alt", "V"], label: "Toggle Viewed on the current file", feature: "toggleViewed", filesOnly: true },
+    { keys: ["Alt", "Shift", "V"], label: "Mark the current file viewed, then go to the next unviewed", feature: "toggleViewed", filesOnly: true },
     { keys: ["Alt", "C"], label: "Copy selected code as a quote with link", feature: "copyPermalink", filesOnly: true },
     { keys: ["Alt", "R"], label: "Open GitHub's review dialog", feature: "reviewButton" },
     { keys: ["Alt", "J"], label: "Next unresolved thread", feature: "threads" },
@@ -4195,6 +4268,12 @@
       if (config.features.nextUnviewed && event.code === "KeyN") {
         event.preventDefault();
         stepUnviewed(event.shiftKey ? -1 : 1);
+        return;
+      }
+      if (config.features.toggleViewed && event.code === "KeyV") {
+        event.preventDefault();
+        if (event.shiftKey) markViewedAndNext();
+        else toggleCurrentViewed();
         return;
       }
       if (config.features.copyPermalink && event.code === "KeyC") {

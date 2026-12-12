@@ -60,6 +60,8 @@ Every feature has a toggle in the settings modal, opened with the ⚙ in the pan
 | <kbd>Alt</kbd>+<kbd>P</kbd> | Quick file jump |
 | <kbd>Alt</kbd>+<kbd>M</kbd> | Your pull requests in the current repo |
 | <kbd>Alt</kbd>+<kbd>N</kbd> / <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | Next / previous unviewed file |
+| <kbd>Alt</kbd>+<kbd>V</kbd> | Toggle Viewed on the current file (the one selected in the tree if it's on screen, else the one at the top) |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> | Mark the current file viewed, then jump to the next unviewed file |
 | <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>Alt</kbd>+<kbd>K</kbd> | Next / previous unresolved thread |
 | <kbd>Alt</kbd>+<kbd>L</kbd> / <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> | Next / previous debug leftover |
 | <kbd>Alt</kbd>+<kbd>U</kbd> / <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd> | Next / previous uncovered new line |
@@ -417,10 +419,10 @@ The filter row is injected into the React `ActionMenu` that the tree's filter bu
 </details>
 
 <details>
-<summary><b>Viewed state, Alt+N and Alt+C</b></summary>
+<summary><b>Viewed state, Alt+N, Alt+V and Alt+C</b></summary>
 <br>
 
-Viewed state is read from each file's Viewed control (`VIEWED_CONTROL_SEL`): the classic checkbox, or the newer diff's `button[aria-pressed][aria-label*="viewed"]`. Viewed-state across pushes and Alt+N both depend on it. Alt+C reads line numbers from `[data-line-number]` cells inside the selection's `<tr>` rows (`rowLine`, `selectedRows`), which is verified against the classic diff markup; the newer diff view may fall back to a link without line numbers.
+Viewed state is read from each file's Viewed control (`VIEWED_CONTROL_SEL`): the classic checkbox, or the newer diff's `button[aria-pressed][aria-label*="viewed"]`. Viewed-state across pushes, Alt+N and Alt+V depend on it. Alt+V clicks the control of the file from `currentFile`: the tree item marked `aria-current` or `aria-selected` when its file is on screen, otherwise the file at the top of the viewport (the same one Alt+N steps from). Alt+Shift+V is Alt+V then Alt+N, except that it never unmarks: after the click it waits (up to 1.5s) for the control to show the file as viewed, since the newer diff's button flips `aria-pressed` only after its click handler runs, then calls `stepUnviewed(1)` as Alt+N does. Which attribute the newer tree sets on the selected file has not been checked against a live page; if it sets neither, Alt+V still works from the viewport. Alt+C reads line numbers from `[data-line-number]` cells inside the selection's `<tr>` rows (`rowLine`, `selectedRows`), which is verified against the classic diff markup; the newer diff view may fall back to a link without line numbers.
 </details>
 
 <details>
