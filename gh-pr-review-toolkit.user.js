@@ -4797,8 +4797,8 @@
     .prr-path-how { font-size: 12px; color: var(--fgColor-muted, #656d76); }
     .prr-explain-count { flex: none; font-size: 12px; color: var(--fgColor-muted, #656d76); font-variant-numeric: tabular-nums; }
     .prr-explain-note { margin: 8px 0 0; font-size: 12px; color: var(--fgColor-muted, #656d76); }
-    .prr-unblock { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--borderColor-success-muted, #4ac26b66); border-radius: 6px; background: var(--bgColor-success-muted, #dafbe1); font-size: 13px; line-height: 20px; }
-    .prr-unblock-icon { flex: none; margin-top: 2px; color: var(--fgColor-success, #1a7f37); }
+    .prr-unblock { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--borderColor-success-muted, #4ac26b66); border-radius: 6px; background: var(--bgColor-success-muted, #dafbe1); font-size: 13px; line-height: 20px; }
+    .prr-unblock-icon { flex: none; color: var(--fgColor-success, #1a7f37); }
     .prr-av { flex: none; border-radius: 50%; vertical-align: middle; background: var(--bgColor-muted, #f6f8fa); }
     .prr-av-team { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--fgColor-muted, #656d76);
       box-shadow: inset 0 0 0 1px var(--borderColor-default, #d0d7de); }
