@@ -3028,6 +3028,28 @@
     reviewRefresh = setTimeout(() => refreshReviewData(pr), 800);
   };
 
+  // A spinner, then a placeholder in the shape of the answer, so the dialog doesn't jump when it fills in.
+  const reviewsLoading = () => {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("class", "prr-spinner");
+    svg.setAttribute("aria-hidden", "true");
+    for (const [cls, dash] of [["prr-spinner-track", null], ["prr-spinner-arc", "11 40"]]) {
+      const circle = document.createElementNS(SVG_NS, "circle");
+      Object.entries({ cx: 8, cy: 8, r: 6.5, fill: "none", "stroke-width": 2, class: cls }).forEach(([k, v]) => circle.setAttribute(k, v));
+      if (dash) circle.setAttribute("stroke-dasharray", dash);
+      svg.append(circle);
+    }
+    const bar = (width, cls = "") => h("span", { class: `prr-skel ${cls}`, style: `width:${width}` });
+    const row = (width) => h("div", { class: "prr-path-row" }, h("span", { class: "prr-skel prr-skel-av" }), h("span", { class: "prr-path-body" }, bar(width), bar("45%", "prr-skel-sm")));
+    return h(
+      "div",
+      { class: "prr-section prr-explain-top", role: "status", "aria-live": "polite" },
+      h("p", { class: "prr-explain-loading" }, svg, "Checking GitHub's merge requirements…"),
+      h("div", { class: "prr-path prr-skel-box" }, row("62%"), row("48%")),
+    );
+  };
+
   // The ? opens at once; it waits for the toolkit's first load, and refetches review data that may be out of date
   // (a PR with conflicts, which a push may have fixed, or data older than 30 seconds).
   const showReviewsExplainer = async () => {
@@ -3036,7 +3058,7 @@
     const loaded = state.loadedAt > 0;
     const stale = !loaded || state.reviewData?.conflict || Date.now() - state.reviewLoadedAt > 30_000;
     if (!stale) return openReviewsExplainer();
-    openModal("reviews", "What's needed to merge", h("div", { class: "prr-section prr-explain-top" }, h("p", { class: "prr-muted" }, "Checking GitHub's merge requirements…")));
+    openModal("reviews", "What's needed to merge", reviewsLoading());
     await currentLoad;
     if (loaded || Date.now() - state.reviewLoadedAt > 30_000) await refreshReviewData(pr);
     const modal = document.getElementById("prr-modal");
@@ -4842,7 +4864,21 @@
       border-style: solid; border-width: 4px 0 4px 6px; border-color: transparent transparent transparent currentColor; transition: transform .1s; }
     .prr-explain-rest[open] > summary::before { transform: rotate(90deg); }
     .prr-explain-rest[open] > summary { margin-bottom: 2px; }
-    @media (prefers-reduced-motion: reduce) { .prr-explain-rest > summary::before { transition: none; } }
+    .prr-explain-loading { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; color: var(--fgColor-muted, #59636e); }
+    .prr-spinner { width: 16px; height: 16px; flex: none; animation: prr-spin 0.9s linear infinite; }
+    .prr-spinner-track { stroke: var(--borderColor-muted, #d1d9e0b3); }
+    .prr-spinner-arc { stroke: var(--fgColor-accent, #0969da); stroke-linecap: round; }
+    .prr-skel { display: block; height: 10px; border-radius: 5px; background: var(--bgColor-neutral-muted, #818b981f); animation: prr-skel 1.4s ease-in-out infinite; }
+    .prr-skel-sm { height: 8px; margin-top: 6px; animation-delay: 0.2s; }
+    .prr-skel-av { width: 20px; height: 20px; border-radius: 50%; flex: none; }
+    .prr-skel-box .prr-path-row + .prr-path-row .prr-skel { animation-delay: 0.35s; }
+    @keyframes prr-spin { to { transform: rotate(360deg); } }
+    @keyframes prr-skel { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+    @media (prefers-reduced-motion: reduce) {
+      .prr-explain-rest > summary::before { transition: none; }
+      .prr-spinner { animation-duration: 2.4s; }
+      .prr-skel { animation: none; }
+    }
     .prr-explain-group > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; cursor: pointer; list-style: none; }
     .prr-explain-group > summary::-webkit-details-marker { display: none; }
     .prr-explain-group + .prr-explain-group, .prr-explain-rest .prr-explain-group { border-top: 1px solid var(--borderColor-muted, #d8dee4); }
