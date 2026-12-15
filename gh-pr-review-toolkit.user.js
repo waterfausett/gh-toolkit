@@ -3260,8 +3260,13 @@
         }
         top.push(h("div", { class: "prr-path" }, ...rows));
         const notes = [];
-        if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
-        if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "group")}.`);
+        const clearsAll = myGroups.length > 0 && myGroups.length === open.length;
+        if (clearsAll && total === 1) notes.push("Your approval would unblock this.");
+        else {
+          if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
+          if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
+          else if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "waiting group")}.`);
+        }
         if (notes.length) top.push(h("p", { class: "prr-explain-note" }, notes.join(" ")));
       }
     }
