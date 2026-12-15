@@ -1117,6 +1117,43 @@
       return { ...group, status, approvedBy, changesBy, requested };
     });
   };
+  // The fewest approvals that clear every group: each step is a set of interchangeable owners (any one of them will do) and the groups that step clears.
+  // Exact for up to maxExact approvals, greedy beyond that.
+  const fastestPath = (groups, maxExact = 4) => {
+    if (!groups.length) return [];
+    const owners = [...new Set(groups.flatMap((g) => g.owners))];
+    const covers = new Map(owners.map((o) => [o, groups.filter((g) => g.owners.includes(o))]));
+    const clearsAll = (picks) => groups.every((g) => g.owners.some((o) => picks.includes(o)));
+    let best = null;
+    const search = (start, size, picks) => {
+      if (best) return;
+      if (picks.length === size) {
+        if (clearsAll(picks)) best = [...picks];
+        return;
+      }
+      for (let i = start; i < owners.length && !best; i++) search(i + 1, size, [...picks, owners[i]]);
+    };
+    for (let size = 1; size <= Math.min(maxExact, owners.length) && !best; size++) search(0, size, []);
+    if (!best) {
+      best = [];
+      const left = new Set(groups);
+      while (left.size) {
+        const pick = owners.reduce((a, b) => (covers.get(b).filter((g) => left.has(g)).length > covers.get(a).filter((g) => left.has(g)).length ? b : a));
+        best.push(pick);
+        covers.get(pick).forEach((g) => left.delete(g));
+      }
+    }
+    best.sort((a, b) => covers.get(b).length - covers.get(a).length);
+    const done = new Set();
+    const steps = [];
+    for (const pick of best) {
+      const clears = covers.get(pick).filter((g) => !done.has(g));
+      if (!clears.length) continue;
+      clears.forEach((g) => done.add(g));
+      steps.push({ owners: owners.filter((o) => clears.every((g) => g.owners.includes(o))), groups: clears });
+    }
+    return steps;
+  };
   // #endregion required-reviews-core
 
   const PAGE_DATA_HEADERS = { Accept: "application/json", "X-Requested-With": "XMLHttpRequest", "GitHub-Verified-Fetch": "true" };
@@ -2961,50 +2998,53 @@
     satisfied: { tone: "muted", text: "not blocking" },
   };
 
-  // Where each owner of a group stands, for the explainer.
+  // Badges only for what's unusual: an owner still requested is the normal case and stays quiet.
   const ownerState = (group, owner, listed) => {
     const isTeam = owner.includes("/");
     if (!isTeam && group.approvedBy.some((login) => ownerMatches(owner, login))) return { text: "approved", tone: "done" };
     if (!isTeam && group.changesBy.some((login) => ownerMatches(owner, login))) return { text: "changes requested", tone: "bad" };
-    if (group.requested.some((name) => ownerMatches(owner, name))) return { text: "requested", tone: "muted" };
-    if (listed.some((name) => ownerMatches(owner, name))) return { text: "in the list", tone: "muted" };
+    if (group.requested.some((name) => ownerMatches(owner, name)) || listed.some((name) => ownerMatches(owner, name))) return null;
     return { text: "not requested", tone: "warn" };
   };
 
-  const EXPLAIN_HEAD = {
-    waiting: "Still needs 1 approval from any one of:",
-    changes: "Changes requested; needs 1 approval from any one of:",
-    approved: "Approved",
-    covered: "Covered: GitHub's code owner requirement is met for these files",
-    satisfied: "Not needed: GitHub isn't waiting on these owners",
-    optional: "Optional: this branch doesn't require code owner review",
-  };
+  const ownerChip = (owner, { key = [], mine = false, state = null } = {}) =>
+    h(
+      "span",
+      {
+        class: `prr-chip${key.some((k) => ownerMatches(owner, k)) ? " prr-chip-key" : ""}${mine ? " prr-chip-mine" : ""}`,
+        title: owner.includes("/") ? `Team: an approval from any member counts` : null,
+      },
+      owner.includes("/") ? h("span", { class: "prr-chip-team" }, "team") : null,
+      `@${owner}`,
+      state ? badge(state.text, state.tone) : null,
+    );
 
-  const explainGroup = (group, listed) => {
-    const info = OWNER_STATUS[group.status];
+  // One line per group: its owners as "or" chips, then a files count that expands to the files.
+  const explainGroup = (group, { listed, key, mine, showStatus }) => {
     const files = group.files;
-    const by = group.approvedBy.length ? ` by ${group.approvedBy.map((l) => `@${l}`).join(", ")}` : "";
+    const chips = [];
+    group.owners.forEach((owner, i) => {
+      if (i) chips.push(h("span", { class: "prr-muted prr-chip-or" }, "or"));
+      chips.push(ownerChip(owner, { key, mine: mine.some((m) => ownerMatches(owner, m)), state: showStatus ? null : ownerState(group, owner, listed) }));
+    });
     return h(
-      "div",
+      "details",
       { class: "prr-explain-group" },
-      h("div", { class: "prr-row" }, h("span", { class: "prr-explain-head" }, group.status === "approved" ? `Approved${by}` : EXPLAIN_HEAD[group.status]), badge(info.text, info.tone)),
+      h(
+        "summary",
+        {},
+        h("span", { class: "prr-explain-owners" }, ...chips),
+        h(
+          "span",
+          { class: "prr-explain-meta" },
+          showStatus ? badge(OWNER_STATUS[group.status].text, OWNER_STATUS[group.status].tone) : null,
+          h("span", { class: "prr-muted" }, plural(files.length, "file")),
+        ),
+      ),
+      group.approvedBy.length ? h("div", { class: "prr-muted prr-explain-by" }, `Approved by ${group.approvedBy.map((l) => `@${l}`).join(", ")}`) : null,
       h(
         "div",
-        { class: "prr-explain-owners" },
-        ...group.owners.map((owner) => {
-          const st = ownerState(group, owner, listed);
-          return h(
-            "div",
-            { class: "prr-row" },
-            h("span", {}, `@${owner}`, owner.includes("/") ? h("span", { class: "prr-muted" }, " (any member)") : null),
-            group.status === "waiting" || group.status === "changes" ? badge(st.text, st.tone) : null,
-          );
-        }),
-      ),
-      h(
-        "details",
         { class: "prr-explain-files" },
-        h("summary", { class: "prr-muted" }, `Covers ${plural(files.length, "file")}`),
         ...files.slice(0, 15).map((path) =>
           h(
             "a",
@@ -3026,6 +3066,15 @@
     );
   };
 
+  const MAX_ALTERNATIVES = 4;
+
+  const whoText = (owners) => {
+    if (owners.length === 1) return owners[0].includes("/") ? `any member of @${owners[0]}` : `@${owners[0]}`;
+    const shown = owners.slice(0, MAX_ALTERNATIVES).map((o) => `@${o}`);
+    const more = owners.length - shown.length;
+    return `any one of ${shown.join(", ")}${more ? ` +${more} more` : ""}`;
+  };
+
   const openReviewsExplainer = () => {
     const data = state.reviewData;
     const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
@@ -3034,49 +3083,83 @@
     const listed = sidebar ? sidebarReviewers(sidebar).map((r) => r.name) : [];
     const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
     const rest = groups.filter((g) => !open.includes(g));
+    const steps = fastestPath(open);
+    const key = steps.length && steps[0].groups.length > 1 ? steps[0].owners : [];
+    const authored = Boolean(data?.mergeBox?.pullRequest?.viewerDidAuthor);
+    const me = [...myOwnerSet()];
+    const mine = authored ? [] : open.flatMap((g) => g.owners).filter((owner, i, all) => all.indexOf(owner) === i && me.some((m) => ownerMatches(owner, m)));
+    const myGroups = open.filter((g) => g.owners.some((owner) => mine.includes(owner)));
 
-    const summary = [];
-    if (data?.error) summary.push(h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR."));
-    else if (!requirement) summary.push(h("div", {}, "This branch has no review rules: no approvals are required to merge. CODEOWNERS groups below are for reference."));
+    const top = [];
+    if (data?.error) top.push(h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR."));
+    else if (!requirement) top.push(h("div", {}, "This branch has no review rules: no approvals are required to merge."));
     else {
       const short = Math.max(0, requirement.required - requirement.approved);
-      summary.push(
-        h(
-          "div",
-          { class: "prr-row" },
-          h("span", {}, `${plural(requirement.required, "approval")} from anyone with write access`),
-          badge(short ? `${short} more needed` : "✓ met", short ? "bad" : "done"),
-        ),
-      );
-      if (requirement.requiresCodeowners) {
-        summary.push(
+      const ownersNeeded = requirement.codeownersPending ? steps.length : 0;
+      const total = Math.max(short, ownersNeeded);
+      if (!total) top.push(h("div", { class: "prr-row" }, h("span", { class: "prr-explain-headline" }, "Review requirements are met"), badge("✓", "done")));
+      else {
+        top.push(h("div", { class: "prr-explain-headline" }, `${plural(total, "approval")} would unblock this`));
+        const list = h("ol", { class: "prr-explain-path" });
+        for (const step of requirement.codeownersPending ? steps : []) {
+          const files = step.groups.reduce((sum, g) => sum + g.files.length, 0);
+          list.append(
+            h(
+              "li",
+              { title: step.owners.map((o) => `@${o}`).join("\n") },
+              h("span", {}, whoText(step.owners)),
+              step.owners.some((o) => mine.includes(o)) ? h("strong", {}, " (you can)") : null,
+              h("span", { class: "prr-muted" }, ` · clears ${plural(step.groups.length, "group")}, ${plural(files, "file")}`),
+            ),
+          );
+        }
+        if (short > ownersNeeded) list.append(h("li", {}, `${ownersNeeded ? "+ " : ""}${plural(short - ownersNeeded, "approval")} from anyone with write access`));
+        top.push(list);
+        if (ownersNeeded && short <= ownersNeeded) top.push(h("div", { class: "prr-muted prr-explain-small" }, `Code owner approvals also count toward the ${plural(requirement.required, "approval")} required.`));
+      }
+      if (myGroups.length) {
+        const files = myGroups.reduce((sum, g) => sum + g.files.length, 0);
+        top.push(
           h(
             "div",
-            { class: "prr-row" },
-            h("span", {}, `Code owner approval for every changed file`),
-            badge(requirement.codeownersPending ? `${plural(open.length || 1, "group")} waiting` : "✓ met", requirement.codeownersPending ? "bad" : "done"),
+            { class: "prr-explain-you" },
+            h("strong", {}, "You can help: "),
+            `as ${mine.map((o) => `@${o}`).join(" / ")}, your approval clears ${myGroups.length} of ${plural(open.length, "group")} (${plural(files, "file")}).`,
           ),
         );
       }
-      if (requirement.message) summary.push(h("div", { class: "prr-muted" }, `GitHub: ${requirement.message}`));
+      if (requirement.message) top.push(h("div", { class: "prr-muted prr-block prr-explain-small", title: requirement.message }, `GitHub: ${requirement.message}`));
     }
 
     openModal(
       "reviews",
       "What's needed to merge",
-      h("div", { class: "prr-section" }, ...summary),
-      open.length ? h("div", { class: "prr-section" }, h("div", { class: "prr-title" }, "Waiting on"), ...open.map((g) => explainGroup(g, listed))) : null,
+      h("div", { class: "prr-section" }, ...top),
+      open.length
+        ? h(
+            "div",
+            { class: "prr-section" },
+            h("div", { class: "prr-title" }, `Waiting on ${plural(open.length, "group")}`),
+            h("div", { class: "prr-muted prr-explain-small" }, "Each needs one approval from any one of its owners. Click a group for its files."),
+            ...open.map((g) => explainGroup(g, { listed, key, mine, showStatus: false })),
+          )
+        : null,
       rest.length
         ? h(
             "div",
             { class: "prr-section" },
-            h("details", { open: !open.length }, h("summary", { class: "prr-title" }, `Other CODEOWNERS groups (${rest.length})`), ...rest.map((g) => explainGroup(g, listed))),
+            h(
+              "details",
+              { open: !open.length },
+              h("summary", { class: "prr-title" }, `Other CODEOWNERS groups (${rest.length})`),
+              ...rest.map((g) => explainGroup(g, { listed, key: [], mine: [], showStatus: true })),
+            ),
           )
         : null,
       h(
         "div",
         { class: "prr-section prr-muted prr-explain-note" },
-        "Each changed file needs one approval from any one owner on its last matching CODEOWNERS line. A team counts when any member approves. One approval can cover several groups at once, and also counts toward the approval total.",
+        "Each changed file needs one approval from any owner on its last matching CODEOWNERS line; a team counts when any member approves. One approval can clear several groups, and also counts toward the approval total.",
       ),
     );
   };
@@ -4603,13 +4686,25 @@
       border: 1px solid var(--borderColor-default, #d0d7de); background: var(--bgColor-default, #fff); color: var(--fgColor-muted, #656d76); cursor: pointer; }
     .prr-rev-explain:hover { color: var(--fgColor-accent, #0969da); border-color: currentColor; }
     #prr-modal[data-modal="reviews"] .prr-modal-card { width: min(520px, calc(100vw - 32px)); }
-    .prr-explain-group { padding: 8px 0; border-top: 1px solid var(--borderColor-muted, #d8dee4); }
-    .prr-explain-group:first-of-type { border-top: 0; }
-    .prr-explain-head { font-weight: 600; }
-    .prr-explain-owners { margin: 4px 0 2px 10px; }
-    .prr-explain-owners .prr-row { padding: 1px 0; }
-    .prr-explain-files { margin-left: 10px; font-size: 12px; }
-    .prr-explain-files summary { cursor: pointer; }
+    .prr-explain-headline { font-weight: 600; font-size: 14px; }
+    .prr-explain-path { margin: 4px 0 6px; padding-left: 20px; }
+    .prr-explain-path li { padding: 1px 0; }
+    .prr-explain-small { font-size: 11px; }
+    .prr-explain-you { margin: 6px 0; padding: 4px 8px; border-radius: 6px; background: var(--bgColor-accent-muted, #ddf4ff); }
+    .prr-explain-group { border-top: 1px solid var(--borderColor-muted, #d8dee4); }
+    .prr-explain-group > summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 6px 0; cursor: pointer; list-style: none; }
+    .prr-explain-group > summary::-webkit-details-marker { display: none; }
+    .prr-explain-group > summary:hover .prr-explain-meta .prr-muted { text-decoration: underline; }
+    .prr-explain-owners { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+    .prr-explain-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; padding-top: 1px; }
+    .prr-explain-files, .prr-explain-by { margin: 0 0 6px 8px; font-size: 12px; }
+    .prr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 10px; line-height: 18px;
+      border: 1px solid var(--borderColor-default, #d0d7de); }
+    .prr-chip .prr-badge { margin: 0; }
+    .prr-chip-team { font-size: 10px; text-transform: uppercase; letter-spacing: .03em; color: var(--fgColor-muted, #656d76); }
+    .prr-chip-key { border-color: var(--fgColor-accent, #0969da); background: var(--bgColor-accent-muted, #ddf4ff); }
+    .prr-chip-mine { font-weight: 600; }
+    .prr-chip-or { font-size: 11px; }
     .prr-explain-note { font-size: 11px; }
     .prr-rev-missing { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--borderColor-muted, #d8dee4); font-size: 12px; }
     .prr-rev-missing-title { font-weight: 600; color: var(--fgColor-danger, #d1242f); margin-bottom: 2px; }

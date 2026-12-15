@@ -11,7 +11,7 @@ const region = (name) => {
 };
 const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
 const core = new Function(
-  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod };`,
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath };`,
 )();
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
 
@@ -123,4 +123,37 @@ test("matches team requests by their org/slug login", () => {
   const groups = core.codeOwnerGroups({ paths: ["ops/a.yaml", "orch/b.py"], codeowners: owners, mergeBox, reviewRequests: {} });
   assert.deepEqual(groups.find((g) => g.owners[0] === "tr/coconxt-devops").requested, ["tr/coconxt-devops"]);
   assert.deepEqual(groups.find((g) => g.owners[0] === "tr/coco-file-orchestration").requested, []);
+});
+
+test("fastest path: one team clears five groups, one of six people clears the last", () => {
+  const agents = "tr/coconext-agents-code-owners";
+  const people = ["jduprey", "joshschmidttr", "kristinkonselatr", "cogweh", "vassiltr", "andreivoinovtr"];
+  const g = (owners, n) => ({ owners, files: Array.from({ length: n }, (_, i) => `${owners[0]}/${i}`) });
+  const groups = [
+    g([agents], 38),
+    g([agents, "tr/coconxt-devops"], 4),
+    g([agents, "tr/coconext-agent-harness-code-owners"], 2),
+    g([agents, "tr/lit-drafting-agent-code-owners"], 1),
+    g(people, 1),
+    g([agents, "tr/coco-next-extending", "tr/coconext-agent-harness-code-owners"], 1),
+  ];
+  const steps = core.fastestPath(groups);
+  assert.equal(steps.length, 2);
+  assert.deepEqual(steps[0].owners, [agents]);
+  assert.equal(steps[0].groups.length, 5);
+  assert.deepEqual(steps[1].owners, people);
+  assert.equal(steps[1].groups.length, 1);
+});
+
+test("fastest path: interchangeable owners are listed together", () => {
+  const steps = core.fastestPath([{ owners: ["alice", "bob"], files: ["a"] }]);
+  assert.deepEqual(steps, [{ owners: ["alice", "bob"], groups: [{ owners: ["alice", "bob"], files: ["a"] }] }]);
+  assert.deepEqual(core.fastestPath([]), []);
+});
+
+test("fastest path: falls back to greedy past the exact limit", () => {
+  const groups = Array.from({ length: 6 }, (_, i) => ({ owners: [`u${i}`], files: [`f${i}`] }));
+  const steps = core.fastestPath(groups, 2);
+  assert.equal(steps.length, 6);
+  assert.equal(new Set(steps.flatMap((s) => s.groups)).size, 6);
 });
