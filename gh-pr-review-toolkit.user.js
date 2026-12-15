@@ -3352,10 +3352,12 @@
     const missing = groups.filter((g) => g.status === "waiting" && !g.onlyAuthor && !g.owners.some((owner) => listed.some((r) => ownerMatches(owner, r.name))));
     const anyoneShort = requirement && requirement.approved < requirement.required ? requirement.required - requirement.approved : 0;
     const sig = JSON.stringify([missing.map((g) => [g.owners, g.files.length]), anyoneShort, requirement?.codeownersPending]);
-    if (sidebar.dataset.prrSig === sig && (sidebar.querySelector(".prr-rev-missing") != null) === Boolean(missing.length || anyoneShort)) return;
+    // Looked up page-wide: an older build could leave copies outside the sidebar section.
+    const placed = document.querySelectorAll(".prr-rev-missing");
+    if (sidebar.dataset.prrSig === sig && placed.length === (missing.length || anyoneShort ? 1 : 0) && (!placed.length || sidebar.contains(placed[0]))) return;
     sidebar.dataset.prrSig = sig;
 
-    sidebar.querySelectorAll(".prr-rev-missing").forEach((el) => el.remove());
+    placed.forEach((el) => el.remove());
     if (!missing.length && !anyoneShort) return;
     const extra = h(
       "div",
@@ -3381,7 +3383,12 @@
         ? h("div", { class: "prr-muted" }, `${anyoneShort} more approval${anyoneShort === 1 ? "" : "s"} needed from anyone with write access`)
         : null,
     );
-    if (extra.childElementCount) (sidebar.querySelector("ul, .js-issue-sidebar-form") ?? sidebar).after(extra);
+    if (!extra.childElementCount) return;
+    // Under the reviewer list; with "No reviewers" there's no list, so at the end of the section. Never after the section itself,
+    // where the check above wouldn't see it.
+    const list = sidebar.querySelector("ul, .js-issue-sidebar-form");
+    if (list) list.after(extra);
+    else sidebar.append(extra);
   };
 
   // One line in the panel; the ? dialog has the detail, so the line opens it.
