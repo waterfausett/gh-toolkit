@@ -318,6 +318,25 @@ Panel list of added (+), removed (−) and changed (~) packages per manifest: `p
 </details>
 
 <details>
+<summary><b>Required reviews</b> — which approvals are still needed, and from whom</summary>
+<br>
+
+GitHub's sidebar shows who was *requested*, not whose approval is *required*. The toolkit reads both from the PR page's own merge box data.
+
+A **?** next to the Reviewers sidebar's gear opens **What's needed to merge**:
+
+- It leads with the fewest approvals that would unblock the PR ("Two approvals will unblock this"), one row each: who (avatars, or a people icon for a team), whether it's any team member or any one of several owners, and how many waiting groups and files it clears. A **You** label marks a row you can fill (your login or a `myOwners` team, when you're not the author), and when your approval alone would unblock the PR, a green callout says so. The PR's author is never offered, since GitHub doesn't let authors approve their own PRs.
+- Below, each waiting CODEOWNERS group (changed files grouped by the owners of their last matching CODEOWNERS line; one approval from any of them covers the files) is one line of owners joined by "or", with its file count; click it for the files. The first row's owners are in the link color wherever they appear, and labels show only the exceptions (not requested, approved, changes requested).
+- **Other groups** lists the rest as **approved**, **covered** (GitHub's code owner requirement is met without this group's own approval, for example a team member approved), **not needed** (GitHub is waiting on other owners but not this one, for example an owner without write access) or **optional** (the branch doesn't require code owner review).
+
+The panel's **Required reviews** line sums it up ("Two approvals needed", "Requirements met"); click it for the same dialog. Required groups that aren't in the Reviewers list appear under it as **Required, not requested**: GitHub doesn't re-request after a review is dismissed or a request is removed. If none are missing but the PR is still short of approvals, a note there says how many more are needed from anyone with write access.
+
+The **?** appears as soon as the sidebar does; opened before the data arrives, the dialog waits for it. Requesting someone or submitting a review refetches the data, and so does opening the dialog when the data is over 30 seconds old or the PR had merge conflicts (a push may have fixed them). While a PR has merge conflicts, GitHub doesn't check its review rules, so the toolkit asks you to resolve them first instead of guessing. Where a repo doesn't allow merge commits, rules are checked for its default merge method, which is remembered per repo.
+
+Team approvals count through the review's "on behalf of" teams. The script can't look up team membership, so a team member's approval only counts for the team when GitHub recorded it on the team's behalf.
+</details>
+
+<details>
 <summary><b>Ticket chips</b> — Linear and ADO links from the title and branch</summary>
 <br>
 
@@ -375,12 +394,13 @@ Each chip is an ordinary query: GitHub's Pull requests search ORs the `#n` refs,
 
 ## 📡 How data is loaded
 
-Up to three requests per PR, plus the coverage requests below, made by Tampermonkey with your GitHub session cookies:
+Up to five requests per PR, plus the coverage requests below, made by Tampermonkey with your GitHub session cookies:
 
 | Request | Used for |
 |---|---|
 | `/<owner>/<repo>/pull/<n>.diff` | The file list, per-file additions and deletions, and blob SHAs (from the diff's `index` lines). The same pass flags whitespace-only and rename-only files, scans added lines for debug leftovers and reads dependency manifests; only those results are kept, not the diff text. |
 | `/<owner>/<repo>/raw/HEAD/.github/CODEOWNERS` | Ownership (falling back to `CODEOWNERS` and `docs/CODEOWNERS`). |
+| `/<owner>/<repo>/pull/<n>/page_data/merge_box` and `…/page_data/review_requests` | Required reviews (while it's on): the JSON GitHub's own merge box and reviewers sidebar load, for the approval count, code owner verdict, reviews and pending requests. Undocumented; if the shape changes, the section says it couldn't read them. |
 | `/<owner>/<repo>/pull/<n>/commits` | With `Accept: application/json`, for the PR's commit list and head SHA (while "New commits since your last look" or "New-line coverage" is on). This is roughly 2 KB per commit. |
 | `/<owner>/<repo>/commit/<head>/status-details` | New-line coverage, once you've asked for it (Files tab in auto mode, or the Load coverage button): JSON listing the head commit's checks, to tell whether CI has finished and which Actions runs it used. |
 | `/<owner>/<repo>/actions/runs/<id>` | New-line coverage: each run's page, for its artifact names and sizes. Only after CI has finished, and once per head commit. |
