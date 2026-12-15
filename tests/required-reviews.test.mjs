@@ -138,6 +138,39 @@ test("leaves the PR author out of the owners who could approve", () => {
   assert.equal(steps.flatMap((s) => s.groups).some((g) => g.onlyAuthor), false);
 });
 
+test("team approvals count when merge_box names the team by its display name", () => {
+  const owners = core.parseCodeowners("/app/ @tr/coconext-app-code-owners\n/tab/ @tr/coconext-tabular-analysis-code-owners\n");
+  const mergeBox = {
+    pullRequest: {
+      latestOpinionatedReviews: [{ id: 6250389386, state: "APPROVED", author: { login: "fereinaux" }, onBehalfOf: ["CoCoNext App Code Owners"] }],
+      pendingReviewRequests: [],
+    },
+    mergeRequirements: {
+      conditions: [
+        {
+          type: "PULL_REQUEST_RULES",
+          ruleRollups: [
+            {
+              message: "<div>Waiting on code owner review from tr/coconext-tabular-analysis-code-owners.</div>",
+              metadata: { requiredReviewers: 1, approvedReviewers: 0, requiresCodeowners: true, failureReasons: ["code_owner_review_required"] },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const completedReviews = [
+    { id: "6250389386", reviewer: { displayLogin: "fereinaux" }, onBehalfOfTeams: [{ displayLogin: "tr/coconext-app-code-owners", name: "CoCoNext App Code Owners" }] },
+  ];
+  const status = (reviewRequests, file) =>
+    core.codeOwnerGroups({ paths: ["app/a.ts", "tab/b.ts"], codeowners: owners, mergeBox, reviewRequests }).find((g) => g.files.includes(file));
+  assert.equal(status({ pendingReviewRequests: [], completedReviews }, "app/a.ts").status, "approved");
+  assert.deepEqual(status({ pendingReviewRequests: [], completedReviews }, "app/a.ts").approvedBy, ["fereinaux"]);
+  assert.equal(status({ pendingReviewRequests: [], completedReviews }, "tab/b.ts").status, "waiting");
+  // Without review_requests, the slugified display name still matches.
+  assert.equal(status(null, "app/a.ts").status, "approved");
+});
+
 test("matches team requests by their org/slug login", () => {
   const owners = core.parseCodeowners("/ops/ @tr/coconxt-devops\n/orch/ @tr/coco-file-orchestration\n");
   const mergeBox = { pullRequest: { latestOpinionatedReviews: [], pendingReviewRequests: [{ reviewer: { login: "tr/coconxt-devops", name: "coconxt-devops", type: "TEAM" }, isCodeOwner: true }] }, mergeRequirements: { conditions: [] } };

@@ -1077,10 +1077,18 @@
   const hasMergeConflict = (mergeBox) =>
     (mergeBox?.mergeRequirements?.conditions ?? []).some((c) => c.type === "PULL_REQUEST_MERGE_CONFLICT_STATE" && c.result === "FAILED");
 
-  const onBehalfOfNames = (review) =>
-    (review.onBehalfOf ?? []).flatMap((team) =>
-      typeof team === "string" ? [team] : [team.combinedSlug, team.slug, team.name, team.login].filter(Boolean),
+  // The teams a review counted for. merge_box's onBehalfOf holds display names ("CoCoNext App Code Owners"); review_requests
+  // has the same review, by id, with onBehalfOfTeams carrying the org/slug login. A display name is also slugified as a fallback.
+  const onBehalfOfNames = (review, completedReviews = []) => {
+    const names = (review.onBehalfOf ?? []).flatMap((team) =>
+      typeof team === "string"
+        ? [team, team.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "")]
+        : [team.combinedSlug, team.slug, team.name, team.login].filter(Boolean),
     );
+    const completed = completedReviews.find((c) => review.id != null && String(c.id) === String(review.id));
+    for (const team of completed?.onBehalfOfTeams ?? []) names.push(...[team.displayLogin, team.login, team.slug].filter(Boolean));
+    return names;
+  };
 
   const reviewerName = (reviewer) => reviewer?.displayLogin ?? reviewer?.login ?? reviewer?.combinedSlug ?? reviewer?.slug ?? reviewer?.name;
 
@@ -1111,7 +1119,7 @@
       const by = (state) =>
         reviews
           .filter((review) => review.state === state)
-          .filter((review) => group.owners.some((owner) => ownerMatches(owner, review.author?.login) || onBehalfOfNames(review).some((team) => ownerMatches(owner, team))))
+          .filter((review) => group.owners.some((owner) => ownerMatches(owner, review.author?.login) || onBehalfOfNames(review, reviewRequests?.completedReviews).some((team) => ownerMatches(owner, team))))
           .map((review) => review.author?.login);
       const approvedBy = by("APPROVED");
       const changesBy = by("CHANGES_REQUESTED");
