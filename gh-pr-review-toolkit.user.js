@@ -161,7 +161,7 @@
         { key: "reviewProgress", label: "Review progress meter", note: "Weighted by changed lines; skips generated files and files owned by others" },
         { key: "bulkViewed", label: "Bulk mark viewed buttons", note: "Generated, test and not-mine files; Files tab only" },
         { key: "depSummary", label: "Dependency changes", note: "package.json, requirements*.txt, pyproject.toml" },
-        { key: "requiredReviews", label: "Required reviews", note: "Approvals still needed, and which CODEOWNERS groups have approved, from GitHub's merge box" },
+        { key: "requiredReviews", label: "Required reviews", note: "In the panel and GitHub's Reviewers sidebar: approvals still needed, and which CODEOWNERS groups have approved or were never requested" },
       ],
     },
     {
@@ -1065,6 +1065,14 @@
     };
   };
 
+  // The merge method to evaluate rules for: MERGE when allowed, else the repo's default allowed one. Null when MERGE is fine or nothing says.
+  const allowedMergeMethod = (mergeBox) => {
+    const conditions = mergeBox?.mergeRequirements?.conditions ?? [];
+    if (!conditions.some((c) => c.type === "PULL_REQUEST_MERGE_METHOD" && c.result === "FAILED")) return null;
+    const methods = (mergeBox.pullRequest?.viewerMergeActions ?? []).flatMap((action) => action.mergeMethods ?? []).filter((m) => m.name !== "MERGE");
+    return (methods.find((m) => m.isDefault && m.allowableStatus !== "DISALLOWED") ?? methods.find((m) => m.allowableStatus !== "DISALLOWED"))?.name ?? "SQUASH";
+  };
+
   const onBehalfOfNames = (review) =>
     (review.onBehalfOf ?? []).flatMap((team) =>
       typeof team === "string" ? [team] : [team.combinedSlug, team.slug, team.name, team.login].filter(Boolean),
@@ -1124,10 +1132,11 @@
   // The PR page's own merge box and reviewers data. Undocumented endpoints; null when either is missing or changes shape.
   const loadReviewData = async (pr) => {
     const base = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}/page_data`;
-    const [mergeBox, reviewRequests] = await Promise.all([
-      fetchJson(`${base}/merge_box?merge_method=MERGE&bypass_requirements=false`),
-      fetchJson(`${base}/review_requests`),
-    ]);
+    const mergeBoxFor = (method) => fetchJson(`${base}/merge_box?merge_method=${method}&bypass_requirements=false`);
+    let [mergeBox, reviewRequests] = await Promise.all([mergeBoxFor("MERGE"), fetchJson(`${base}/review_requests`)]);
+    // Rules are checked for the chosen merge method; where merge commits aren't allowed, ask again with the repo's default.
+    const method = allowedMergeMethod(mergeBox);
+    if (method && method !== "MERGE") mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
     if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
     return mergeBox?.mergeRequirements ? { mergeBox, reviewRequests } : { error: true };
   };
@@ -2902,15 +2911,129 @@
 
   const ownerLabel = (owners) => owners.map((owner) => `@${owner}`).join(" or ");
 
+  const currentOwnerGroups = () => {
+    const data = state.reviewData;
+    if (!data || data.error || !state.codeowners || !state.files) return [];
+    return codeOwnerGroups({ paths: state.files.map((f) => f.filename), codeowners: state.codeowners, mergeBox: data.mergeBox, reviewRequests: data.reviewRequests });
+  };
+
+  // GitHub's Reviewers sidebar: the overview's section, or the classic Conversation sidebar item.
+  const reviewersSidebar = () =>
+    document.querySelector("section[aria-label='Reviewers']") ??
+    [...document.querySelectorAll(".discussion-sidebar-item")].find((el) => /^\s*Reviewers\b/.test(el.querySelector(".discussion-sidebar-heading")?.textContent ?? ""));
+
+  // Users and teams listed in the sidebar, one per row: [name, row]. Teams are org/slug.
+  const sidebarReviewers = (sidebar) => {
+    const rows = new Map();
+    for (const link of sidebar.querySelectorAll("a[data-hovercard-type='user'], a[data-hovercard-type='team']")) {
+      if (link.closest(".prr-rev-missing")) continue;
+      const path = new URL(link.href, location.origin).pathname;
+      const team = path.match(/^\/orgs\/([^/]+)\/teams\/([^/]+)/);
+      const name = normOwner(team ? `${team[1]}/${team[2]}` : path.split("/")[1]);
+      const row = link.closest("li") ?? link.closest("p, .d-flex") ?? link.parentElement;
+      if (name && !rows.has(row)) rows.set(row, { name, link });
+    }
+    return [...rows].map(([row, { name, link }]) => ({ name, row, link }));
+  };
+
+  let sidebarNames = { key: "", names: "" };
+  let reviewRefresh = 0;
+
+  // The sidebar list changes when someone requests a reviewer or submits a review; refetch so "needed" and "not requested" stay true.
+  const refreshReviewDataSoon = (pr) => {
+    clearTimeout(reviewRefresh);
+    reviewRefresh = setTimeout(async () => {
+      const reviewData = await loadReviewData(pr);
+      if (state.pr?.key !== pr.key) return;
+      Object.assign(state, { reviewData, version: state.version + 1 });
+      renderPanel(true);
+      decorateReviewers();
+    }, 800);
+  };
+
+  const REVIEWER_TAG = {
+    waiting: { tone: "bad", text: "required" },
+    changes: { tone: "bad", text: "required" },
+    approved: { tone: "done", text: "code owner ✓" },
+    satisfied: { tone: "muted", text: "code owner" },
+    optional: { tone: "muted", text: "code owner" },
+  };
+
+  const decorateReviewers = () => {
+    const sidebar = config.features.requiredReviews && state.pr ? reviewersSidebar() : null;
+    if (!sidebar) return;
+    const listed = sidebarReviewers(sidebar);
+    const names = listed.map((r) => r.name).sort().join();
+    if (sidebarNames.key === state.pr.key && sidebarNames.names !== names && state.reviewData) refreshReviewDataSoon(state.pr);
+    sidebarNames = { key: state.pr.key, names };
+
+    const data = state.reviewData;
+    const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
+    const groups = currentOwnerGroups();
+    const fileCount = (list) => list.reduce((sum, g) => sum + g.files.length, 0);
+
+    const tags = listed.map(({ name, row, link }) => {
+      const mine = groups.filter((g) => g.owners.some((owner) => ownerMatches(owner, name)));
+      if (!mine.length) return { row, link };
+      const best = mine.reduce((a, b) => (OWNER_STATUS[a.status].order <= OWNER_STATUS[b.status].order ? a : b));
+      const status = mine.some((g) => g.status === "waiting") ? "waiting" : best.status;
+      const files = fileCount(mine);
+      const others = [...new Set(mine.flatMap((g) => g.owners))].filter((owner) => !ownerMatches(owner, name));
+      const title = [
+        `Code owner for ${files} changed file${files === 1 ? "" : "s"}${status === "waiting" ? "; an approval is still required" : ""}`,
+        others.length ? `Shared with ${others.map((o) => `@${o}`).join(", ")}: one approval from any of them covers it` : null,
+        status === "waiting" && !mine.some((g) => g.requested.length) ? "Not currently requested: re-request their review to notify them" : null,
+      ].filter(Boolean).join("\n");
+      return { row, link, tag: REVIEWER_TAG[status], title };
+    });
+
+    const missing = groups.filter((g) => g.status === "waiting" && !g.owners.some((owner) => listed.some((r) => ownerMatches(owner, r.name))));
+    const anyoneShort = requirement && requirement.approved < requirement.required ? requirement.required - requirement.approved : 0;
+    const sig = JSON.stringify([tags.map((t) => [t.link.href, t.tag?.text, t.title]), missing.map((g) => [g.owners, g.files.length]), anyoneShort, requirement?.codeownersPending]);
+    const placed = sidebar.querySelectorAll(".prr-rev-tag").length === tags.filter((t) => t.tag).length;
+    if (sidebar.dataset.prrSig === sig && placed && (sidebar.querySelector(".prr-rev-missing") != null) === Boolean(missing.length || anyoneShort)) return;
+    sidebar.dataset.prrSig = sig;
+
+    sidebar.querySelectorAll(".prr-rev-tag, .prr-rev-missing").forEach((el) => el.remove());
+    for (const { link, tag, title } of tags) {
+      if (!tag) continue;
+      link.after(h("span", { class: `prr-badge prr-${tag.tone} prr-rev-tag`, title }, tag.text));
+    }
+    if (!missing.length && !anyoneShort) return;
+    const extra = h(
+      "div",
+      { class: "prr-rev-missing" },
+      missing.length ? h("div", { class: "prr-rev-missing-title" }, "Required, not requested") : null,
+      ...missing.map((g) =>
+        h(
+          "a",
+          {
+            href: "#",
+            class: "prr-rev-missing-row",
+            title: `One approval from ${ownerLabel(g.owners)} covers:\n${g.files.slice(0, 20).join("\n")}${g.files.length > 20 ? `\n…and ${g.files.length - 20} more` : ""}`,
+            onclick: (e) => {
+              e.preventDefault();
+              jumpToFile(g.files[0]);
+            },
+          },
+          h("span", { class: "prr-owner-name" }, ownerLabel(g.owners)),
+          h("span", { class: "prr-muted" }, `${g.files.length} file${g.files.length === 1 ? "" : "s"}`),
+        ),
+      ),
+      anyoneShort && !missing.length && !groups.some((g) => g.status === "waiting")
+        ? h("div", { class: "prr-muted" }, `${anyoneShort} more approval${anyoneShort === 1 ? "" : "s"} needed from anyone with write access`)
+        : null,
+    );
+    if (extra.childElementCount) (sidebar.querySelector("ul, .js-issue-sidebar-form") ?? sidebar).after(extra);
+  };
+
   const requiredReviewsSection = () => {
     const data = config.features.requiredReviews ? state.reviewData : null;
     if (!data) return null;
     const title = "Required reviews";
     if (data.error) return section(title, h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR"));
     const requirement = reviewRequirement(data.mergeBox);
-    const groups = state.codeowners && state.files
-      ? codeOwnerGroups({ paths: state.files.map((f) => f.filename), codeowners: state.codeowners, mergeBox: data.mergeBox, reviewRequests: data.reviewRequests })
-      : [];
+    const groups = currentOwnerGroups();
     if (!requirement && !groups.length) return null;
 
     const head = [];
@@ -2966,7 +3089,9 @@
         h(
           "span",
           { class: "prr-owner-meta" },
-          group.status === "waiting" && !group.requested.length ? badge("not requested", "warn") : null,
+          !group.requested.length && (group.status === "waiting" || group.status === "optional")
+            ? badge("not requested", group.status === "waiting" ? "warn" : "muted")
+            : null,
           h("span", { class: "prr-muted" }, `${files} file${files === 1 ? "" : "s"}`),
           badge(info.text, info.tone),
         ),
@@ -4216,6 +4341,7 @@
     processNoise();
     applyChangedFilter();
     renderPanel();
+    decorateReviewers();
     placePrMarks();
     pendingReviewCount();
     savePendingReview();
@@ -4306,6 +4432,11 @@
     .prr-on { font-weight: 600; background: var(--bgColor-accent-muted, #ddf4ff); }
     .prr-badge.prr-muted { border: 1px solid var(--borderColor-default, #d0d7de); }
     .prr-owner-head { margin-top: 6px; font-size: 11px; }
+    .prr-rev-tag { margin-left: 6px; flex-shrink: 0; }
+    .prr-rev-missing { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--borderColor-muted, #d8dee4); font-size: 12px; }
+    .prr-rev-missing-title { font-weight: 600; color: var(--fgColor-danger, #d1242f); margin-bottom: 2px; }
+    .prr-rev-missing-row { display: flex; justify-content: space-between; gap: 8px; color: inherit; text-decoration: none; padding: 2px 0; }
+    .prr-rev-missing-row:hover .prr-owner-name { text-decoration: underline; }
     .prr-owner-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: inherit; text-decoration: none; }
     .prr-owner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .prr-owner-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }

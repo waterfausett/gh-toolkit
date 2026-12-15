@@ -11,7 +11,7 @@ const region = (name) => {
 };
 const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
 const core = new Function(
-  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches };`,
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod };`,
 )();
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
 
@@ -107,4 +107,20 @@ test("team owner matches slug forms, not other orgs", () => {
   assert.equal(core.ownerMatches("my-org/payments", "@My-Org/Payments"), true);
   assert.equal(core.ownerMatches("my-org/payments", "other/payments"), false);
   assert.equal(core.ownerMatches("alice", "alicia"), false);
+});
+
+test("picks an allowed merge method when merge commits are off", () => {
+  const failed = { type: "PULL_REQUEST_MERGE_METHOD", result: "FAILED" };
+  const actions = [{ name: "DIRECT_MERGE", mergeMethods: [{ name: "MERGE", allowableStatus: "DISALLOWED" }, { name: "SQUASH", isDefault: true, allowableStatus: "BLOCKED" }, { name: "REBASE", allowableStatus: "BLOCKED" }] }];
+  assert.equal(core.allowedMergeMethod({ mergeRequirements: { conditions: [failed] }, pullRequest: { viewerMergeActions: actions } }), "SQUASH");
+  assert.equal(core.allowedMergeMethod({ mergeRequirements: { conditions: [failed] }, pullRequest: {} }), "SQUASH");
+  assert.equal(core.allowedMergeMethod(fixture("merge-box-waiting.json")), null);
+});
+
+test("matches team requests by their org/slug login", () => {
+  const owners = core.parseCodeowners("/ops/ @tr/coconxt-devops\n/orch/ @tr/coco-file-orchestration\n");
+  const mergeBox = { pullRequest: { latestOpinionatedReviews: [], pendingReviewRequests: [{ reviewer: { login: "tr/coconxt-devops", name: "coconxt-devops", type: "TEAM" }, isCodeOwner: true }] }, mergeRequirements: { conditions: [] } };
+  const groups = core.codeOwnerGroups({ paths: ["ops/a.yaml", "orch/b.py"], codeowners: owners, mergeBox, reviewRequests: {} });
+  assert.deepEqual(groups.find((g) => g.owners[0] === "tr/coconxt-devops").requested, ["tr/coconxt-devops"]);
+  assert.deepEqual(groups.find((g) => g.owners[0] === "tr/coco-file-orchestration").requested, []);
 });
