@@ -318,6 +318,19 @@ Panel list of added (+), removed (−) and changed (~) packages per manifest: `p
 </details>
 
 <details>
+<summary><b>Required reviews</b> — which approvals are still needed, and from whom</summary>
+<br>
+
+GitHub's sidebar shows who was *requested*, not whose approval is *required*. This panel section reads both from the PR page's own merge box data:
+
+- **Approvals** `approved/required`, the count the branch's rules ask for.
+- **Code owners** `waiting` or ✓, with GitHub's own "Waiting on code owner review from …" message.
+- **CODEOWNERS groups**: changed files grouped by the owners of their last matching CODEOWNERS line. One approval from any owner in a group covers its files. Each group shows **needed**, **approved**, **changes requested**, **not needed** (GitHub isn't waiting on it, for example an owner without write access, whom GitHub ignores) or **optional** (the branch doesn't require code owner review). A needed group nobody has been asked to review gets a **not requested** tag: GitHub doesn't re-request after a review is dismissed or a request is removed. Hover a group for its files and who approved; click it to jump to its first file.
+
+Team approvals count through the review's "on behalf of" teams. The script can't look up team membership, so a team member's approval only counts for the team when GitHub recorded it on the team's behalf.
+</details>
+
+<details>
 <summary><b>Ticket chips</b> — Linear and ADO links from the title and branch</summary>
 <br>
 
@@ -375,12 +388,13 @@ Each chip is an ordinary query: GitHub's Pull requests search ORs the `#n` refs,
 
 ## 📡 How data is loaded
 
-Up to three requests per PR, plus the coverage requests below, made by Tampermonkey with your GitHub session cookies:
+Up to five requests per PR, plus the coverage requests below, made by Tampermonkey with your GitHub session cookies:
 
 | Request | Used for |
 |---|---|
 | `/<owner>/<repo>/pull/<n>.diff` | The file list, per-file additions and deletions, and blob SHAs (from the diff's `index` lines). The same pass flags whitespace-only and rename-only files, scans added lines for debug leftovers and reads dependency manifests; only those results are kept, not the diff text. |
 | `/<owner>/<repo>/raw/HEAD/.github/CODEOWNERS` | Ownership (falling back to `CODEOWNERS` and `docs/CODEOWNERS`). |
+| `/<owner>/<repo>/pull/<n>/page_data/merge_box` and `…/page_data/review_requests` | Required reviews (while it's on): the JSON GitHub's own merge box and reviewers sidebar load, for the approval count, code owner verdict, reviews and pending requests. Undocumented; if the shape changes, the section says it couldn't read them. |
 | `/<owner>/<repo>/pull/<n>/commits` | With `Accept: application/json`, for the PR's commit list and head SHA (while "New commits since your last look" or "New-line coverage" is on). This is roughly 2 KB per commit. |
 | `/<owner>/<repo>/commit/<head>/status-details` | New-line coverage, once you've asked for it (Files tab in auto mode, or the Load coverage button): JSON listing the head commit's checks, to tell whether CI has finished and which Actions runs it used. |
 | `/<owner>/<repo>/actions/runs/<id>` | New-line coverage: each run's page, for its artifact names and sizes. Only after CI has finished, and once per head commit. |

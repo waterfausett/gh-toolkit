@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.19.0
+// @version      0.20.0
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -64,6 +64,7 @@
       recentPrs: true,
       pendingChip: true,
       draftToggle: true,
+      requiredReviews: true,
     },
     snippets: {
       nit: "nit: ",
@@ -160,6 +161,7 @@
         { key: "reviewProgress", label: "Review progress meter", note: "Weighted by changed lines; skips generated files and files owned by others" },
         { key: "bulkViewed", label: "Bulk mark viewed buttons", note: "Generated, test and not-mine files; Files tab only" },
         { key: "depSummary", label: "Dependency changes", note: "package.json, requirements*.txt, pyproject.toml" },
+        { key: "requiredReviews", label: "Required reviews", note: "Approvals still needed, and which CODEOWNERS groups have approved, from GitHub's merge box" },
       ],
     },
     {
@@ -966,6 +968,7 @@
     pathToId: new Map(),
     commitOids: null,
     coverage: null,
+    reviewData: null,
   };
   const userExpanded = new Set();
   let panelOpen = store.get("panelOpen", true);
@@ -1015,16 +1018,131 @@
     return null;
   };
 
+  // #region required-reviews-core — pure: no DOM, GM_* or toolkit state (tests/required-reviews.test.mjs evaluates this block)
+  const stripTags = (html) => (html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+
+  const normOwner = (name) => String(name ?? "").toLowerCase().replace(/^@/, "");
+
+  // A team owner (org/team) also matches a bare team slug, since GitHub names teams both ways.
+  const ownerMatches = (owner, name) => {
+    const a = normOwner(owner);
+    const b = normOwner(name);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return a.includes("/") && a.split("/").at(-1) === b.split("/").at(-1) && (!b.includes("/") || a.split("/")[0] === b.split("/")[0]);
+  };
+
+  // "Waiting on code owner review from alice, org/team and/or bob." → names. Empty when the message doesn't say.
+  const parseWaitingOn = (message) => {
+    const m = stripTags(message).match(/code owner reviews? from (.+?)\.?$/i);
+    if (!m) return [];
+    return m[1]
+      .split(/\s*,\s*|\s+and\/or\s+|\s+and\s+|\s+or\s+/i)
+      .map((name) => normOwner(name.trim().replace(/^(?:and\/or|and|or)\s+/i, "")))
+      .filter(Boolean);
+  };
+
+  // GitHub's own verdict on review rules, from the PR's page_data/merge_box JSON. Null when no rule needs reviews.
+  const reviewRequirement = (mergeBox) => {
+    const rules = [];
+    const stack = [mergeBox?.mergeRequirements];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node || typeof node !== "object") continue;
+      if (node.metadata && typeof node.metadata.requiredReviewers === "number") rules.push(node);
+      else stack.push(...Object.values(node));
+    }
+    if (!rules.length) return null;
+    const reasons = [...new Set(rules.flatMap((rule) => rule.metadata.failureReasons ?? []))];
+    return {
+      required: Math.max(...rules.map((rule) => rule.metadata.requiredReviewers)),
+      approved: Math.max(...rules.map((rule) => rule.metadata.approvedReviewers ?? 0)),
+      requiresCodeowners: rules.some((rule) => rule.metadata.requiresCodeowners),
+      codeownersPending: reasons.includes("code_owner_review_required"),
+      reasons,
+      waitingOn: [...new Set(rules.flatMap((rule) => parseWaitingOn(rule.message)))],
+      message: rules.map((rule) => stripTags(rule.message)).filter(Boolean).join(" "),
+    };
+  };
+
+  const onBehalfOfNames = (review) =>
+    (review.onBehalfOf ?? []).flatMap((team) =>
+      typeof team === "string" ? [team] : [team.combinedSlug, team.slug, team.name, team.login].filter(Boolean),
+    );
+
+  const reviewerName = (reviewer) => reviewer?.displayLogin ?? reviewer?.login ?? reviewer?.combinedSlug ?? reviewer?.slug ?? reviewer?.name;
+
+  // Groups changed files by the owners of their last matching CODEOWNERS line; one approval from any owner in a group covers it.
+  // Status: approved, changes (an owner requested changes), waiting (still needed), satisfied (GitHub needs nothing more from it), optional (code owner review isn't required).
+  const codeOwnerGroups = ({ paths, codeowners, mergeBox, reviewRequests }) => {
+    const requirement = reviewRequirement(mergeBox);
+    const reviews = mergeBox?.pullRequest?.latestOpinionatedReviews ?? [];
+    const requests = [...(reviewRequests?.pendingReviewRequests ?? []), ...(mergeBox?.pullRequest?.pendingReviewRequests ?? [])]
+      .map((request) => reviewerName(request.reviewer))
+      .filter(Boolean);
+    const groups = new Map();
+    for (const path of paths) {
+      const rule = codeowners?.findLast((r) => r.re.test(path));
+      if (!rule?.owners.length) continue;
+      const key = [...rule.owners].sort().join(" ");
+      if (!groups.has(key)) groups.set(key, { owners: rule.owners, files: [] });
+      groups.get(key).files.push(path);
+    }
+    const trustWaiting = requirement?.codeownersPending && requirement.waitingOn.length > 0;
+    return [...groups.values()].map((group) => {
+      const by = (state) =>
+        reviews
+          .filter((review) => review.state === state)
+          .filter((review) => group.owners.some((owner) => ownerMatches(owner, review.author?.login) || onBehalfOfNames(review).some((team) => ownerMatches(owner, team))))
+          .map((review) => review.author?.login);
+      const approvedBy = by("APPROVED");
+      const changesBy = by("CHANGES_REQUESTED");
+      const requested = group.owners.filter((owner) => requests.some((name) => ownerMatches(owner, name)));
+      let status;
+      if (approvedBy.length) status = "approved";
+      else if (changesBy.length) status = "changes";
+      else if (!requirement?.requiresCodeowners) status = "optional";
+      else if (!requirement.codeownersPending) status = "satisfied";
+      else if (trustWaiting) status = group.owners.some((owner) => requirement.waitingOn.some((name) => ownerMatches(owner, name))) ? "waiting" : "satisfied";
+      else status = "waiting";
+      return { ...group, status, approvedBy, changesBy, requested };
+    });
+  };
+  // #endregion required-reviews-core
+
+  const PAGE_DATA_HEADERS = { Accept: "application/json", "X-Requested-With": "XMLHttpRequest", "GitHub-Verified-Fetch": "true" };
+
+  const fetchJson = async (url, headers = PAGE_DATA_HEADERS) => {
+    const text = await fetchText(url, headers);
+    try {
+      return text ? JSON.parse(text) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // The PR page's own merge box and reviewers data. Undocumented endpoints; null when either is missing or changes shape.
+  const loadReviewData = async (pr) => {
+    const base = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}/page_data`;
+    const [mergeBox, reviewRequests] = await Promise.all([
+      fetchJson(`${base}/merge_box?merge_method=MERGE&bypass_requirements=false`),
+      fetchJson(`${base}/review_requests`),
+    ]);
+    if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
+    return mergeBox?.mergeRequirements ? { mergeBox, reviewRequests } : { error: true };
+  };
+
   const sha256Hex = async (text) => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   };
 
   const loadData = async (pr) => {
-    const [diffText, codeowners, commitOids] = await Promise.all([
+    const [diffText, codeowners, commitOids, reviewData] = await Promise.all([
       fetchText(`https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}.diff`),
       loadCodeowners(pr),
       config.features.sinceLastLook ? loadCommitOids(pr) : null,
+      config.features.requiredReviews ? loadReviewData(pr) : null,
     ]);
     const files = diffText?.startsWith("diff --git") ? parseDiff(diffText, compileLeftoverRules(config.leftoverPatterns)) : null;
     const hashToPath = new Map(
@@ -1041,6 +1159,7 @@
       byPath: new Map((files ?? []).map((f) => [f.filename, f])),
       pathToId: new Map([...hashToPath].map(([id, path]) => [path, id])),
       commitOids,
+      reviewData,
     });
     leftoverCursor = -1;
     uncoveredCursor = -1;
@@ -1062,6 +1181,7 @@
       pathToId: new Map(),
       commitOids: null,
       coverage: null,
+      reviewData: null,
     });
     clearTimeout(coveragePoll);
     userExpanded.clear();
@@ -2772,6 +2892,94 @@
   const MAX_PANEL_ROWS = 8;
   const COVERAGE_ROWS = 5;
 
+  const OWNER_STATUS = {
+    waiting: { order: 0, tone: "bad", text: "needed" },
+    changes: { order: 1, tone: "bad", text: "changes requested" },
+    approved: { order: 2, tone: "done", text: "approved" },
+    satisfied: { order: 3, tone: "muted", text: "not needed" },
+    optional: { order: 4, tone: "muted", text: "optional" },
+  };
+
+  const ownerLabel = (owners) => owners.map((owner) => `@${owner}`).join(" or ");
+
+  const requiredReviewsSection = () => {
+    const data = config.features.requiredReviews ? state.reviewData : null;
+    if (!data) return null;
+    const title = "Required reviews";
+    if (data.error) return section(title, h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR"));
+    const requirement = reviewRequirement(data.mergeBox);
+    const groups = state.codeowners && state.files
+      ? codeOwnerGroups({ paths: state.files.map((f) => f.filename), codeowners: state.codeowners, mergeBox: data.mergeBox, reviewRequests: data.reviewRequests })
+      : [];
+    if (!requirement && !groups.length) return null;
+
+    const head = [];
+    if (requirement) {
+      const enough = requirement.approved >= requirement.required;
+      head.push(
+        h(
+          "div",
+          { class: "prr-row" },
+          h("span", {}, "Approvals"),
+          badge(`${Math.min(requirement.approved, requirement.required)}/${requirement.required}`, enough ? "done" : "bad"),
+        ),
+      );
+      if (requirement.requiresCodeowners) {
+        head.push(
+          h(
+            "div",
+            { class: "prr-row" },
+            h("span", {}, "Code owners"),
+            requirement.codeownersPending ? badge("waiting", "bad") : badge("✓", "done"),
+          ),
+        );
+      }
+      if (requirement.message) head.push(h("div", { class: "prr-muted prr-block", title: "GitHub's merge box" }, requirement.message));
+    } else {
+      head.push(h("div", { class: "prr-muted" }, "No review rules on this branch; CODEOWNERS groups for reference"));
+    }
+
+    const sorted = groups.sort((a, b) => OWNER_STATUS[a.status].order - OWNER_STATUS[b.status].order || b.files.length - a.files.length);
+    const rows = sorted.slice(0, MAX_PANEL_ROWS).map((group) => {
+      const info = OWNER_STATUS[group.status];
+      const who = group.approvedBy.length
+        ? `Approved by ${group.approvedBy.map((login) => `@${login}`).join(", ")}`
+        : group.changesBy.length
+          ? `Changes requested by ${group.changesBy.map((login) => `@${login}`).join(", ")}`
+          : group.requested.length
+            ? `Requested: ${group.requested.map((owner) => `@${owner}`).join(", ")}`
+            : "Not requested";
+      const files = group.files.length;
+      const tip = [who, "", ...group.files.slice(0, 20), files > 20 ? `…and ${files - 20} more` : null].filter((line) => line != null).join("\n");
+      return h(
+        "a",
+        {
+          href: "#",
+          class: "prr-block prr-owner-row",
+          title: tip,
+          onclick: (e) => {
+            e.preventDefault();
+            jumpToFile(group.files[0]);
+          },
+        },
+        h("span", { class: "prr-owner-name" }, ownerLabel(group.owners)),
+        h(
+          "span",
+          { class: "prr-owner-meta" },
+          group.status === "waiting" && !group.requested.length ? badge("not requested", "warn") : null,
+          h("span", { class: "prr-muted" }, `${files} file${files === 1 ? "" : "s"}`),
+          badge(info.text, info.tone),
+        ),
+      );
+    });
+    return section(
+      title,
+      ...head,
+      ...(rows.length ? [h("div", { class: "prr-muted prr-owner-head" }, "CODEOWNERS groups (one approval each)"), ...rows] : []),
+      sorted.length > MAX_PANEL_ROWS ? h("div", { class: "prr-muted" }, `and ${sorted.length - MAX_PANEL_ROWS} more`) : null,
+    );
+  };
+
   const coverageSection = () => {
     const c = config.features.coverage ? state.coverage : null;
     if (!c || c.status === "quiet") return null;
@@ -2897,6 +3105,9 @@
         ),
       );
     }
+
+    const required = requiredReviewsSection();
+    if (required) out.push(required);
 
     if (config.features.viewedAcrossPushes && state.pr) {
       const changed = changedSinceViewed();
@@ -4094,6 +4305,10 @@
     .prr-tree-dim > div { opacity: .55; }
     .prr-on { font-weight: 600; background: var(--bgColor-accent-muted, #ddf4ff); }
     .prr-badge.prr-muted { border: 1px solid var(--borderColor-default, #d0d7de); }
+    .prr-owner-head { margin-top: 6px; font-size: 11px; }
+    .prr-owner-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: inherit; text-decoration: none; }
+    .prr-owner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .prr-owner-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .prr-tree-hide { display: none !important; }
     .prr-tree-dot { flex: none; align-self: center; width: 7px; height: 7px; margin: 0 8px 0 6px; border-radius: 50%; }
     .prr-tree-dot-notmine { background: var(--fgColor-attention, #9a6700); }

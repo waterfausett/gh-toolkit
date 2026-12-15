@@ -1,0 +1,110 @@
+// Runs the required-reviews core against merge box payloads captured from waterfausett/gh-toolkit-demo: node --test tests/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(new URL("../gh-pr-review-toolkit.user.js", import.meta.url), "utf8");
+const region = (name) => {
+  const m = source.match(new RegExp(`// #region ${name}[^\\n]*\\n([\\s\\S]*?)// #endregion ${name}`));
+  if (!m) throw new Error(`region ${name} not found`);
+  return m[1];
+};
+const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
+const core = new Function(
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches };`,
+)();
+const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
+
+const demoOwners = core.parseCodeowners("*               @waterfausett\n/src/tax.ts     @octocat\n/src/format.ts  @octocat\n");
+const pr8Paths = ["src/format.ts", "src/invoice.ts", "src/tax.ts"];
+
+test("reads the count and code-owner verdict from a waiting merge box", () => {
+  const r = core.reviewRequirement(fixture("merge-box-waiting.json"));
+  assert.equal(r.required, 1);
+  assert.equal(r.approved, 0);
+  assert.equal(r.requiresCodeowners, true);
+  assert.equal(r.codeownersPending, true);
+  assert.deepEqual(r.waitingOn, ["waterfausett"]);
+});
+
+test("approved merge box: nothing pending", () => {
+  const r = core.reviewRequirement(fixture("merge-box-approved.json"));
+  assert.equal(r.approved, 1);
+  assert.equal(r.codeownersPending, false);
+  assert.deepEqual(r.reasons, []);
+});
+
+test("no review rules gives null", () => {
+  assert.equal(core.reviewRequirement({ mergeRequirements: { conditions: [{ type: "PULL_REQUEST_STATE", result: "PASSED" }] } }), null);
+});
+
+test("groups files by owner; owners GitHub isn't waiting on are not needed", () => {
+  const groups = core.codeOwnerGroups({
+    paths: pr8Paths,
+    codeowners: demoOwners,
+    mergeBox: fixture("merge-box-waiting.json"),
+    reviewRequests: fixture("review-requests-waiting.json"),
+  });
+  const by = Object.fromEntries(groups.map((g) => [g.owners.join(), g]));
+  assert.deepEqual(by.waterfausett.files, ["src/invoice.ts"]);
+  assert.equal(by.waterfausett.status, "waiting");
+  assert.deepEqual(by.waterfausett.requested, ["waterfausett"]);
+  // @octocat has no write access, so GitHub ignores those lines.
+  assert.deepEqual(by.octocat.files, ["src/format.ts", "src/tax.ts"]);
+  assert.equal(by.octocat.status, "satisfied");
+});
+
+test("approval marks the owner's group approved", () => {
+  const groups = core.codeOwnerGroups({ paths: pr8Paths, codeowners: demoOwners, mergeBox: fixture("merge-box-approved.json"), reviewRequests: {} });
+  const mine = groups.find((g) => g.owners.includes("waterfausett"));
+  assert.equal(mine.status, "approved");
+  assert.deepEqual(mine.approvedBy, ["waterfausett"]);
+});
+
+test("without code owner rules, groups are optional", () => {
+  const groups = core.codeOwnerGroups({ paths: ["src/invoice.ts"], codeowners: demoOwners, mergeBox: fixture("merge-box-no-codeowner.json"), reviewRequests: {} });
+  // That merge box requires code owners but says only more reviews are needed.
+  assert.equal(groups[0].status, "satisfied");
+  assert.equal(core.codeOwnerGroups({ paths: ["src/invoice.ts"], codeowners: demoOwners, mergeBox: null })[0].status, "optional");
+});
+
+test("parses multi-owner waiting messages", () => {
+  assert.deepEqual(core.parseWaitingOn("<div>Waiting on code owner review from alice, my-org/payments, and/or bob.</div>"), ["alice", "my-org/payments", "bob"]);
+  assert.deepEqual(core.parseWaitingOn("<div>Waiting on code owner review from alice and/or @my-org/infra.</div>"), ["alice", "my-org/infra"]);
+  assert.deepEqual(core.parseWaitingOn("<div>At least 1 approving review is required by reviewers with write access.</div>"), []);
+});
+
+test("team approvals count through onBehalfOf", () => {
+  const owners = core.parseCodeowners("/pay/ @my-org/payments\n/infra/ @my-org/infra\n");
+  const mergeBox = {
+    pullRequest: {
+      latestOpinionatedReviews: [{ state: "APPROVED", author: { login: "carol" }, onBehalfOf: [{ slug: "payments" }] }],
+      pendingReviewRequests: [],
+    },
+    mergeRequirements: {
+      conditions: [
+        {
+          type: "PULL_REQUEST_RULES",
+          ruleRollups: [
+            {
+              message: "<div>Waiting on code owner review from my-org/infra.</div>",
+              metadata: { requiredReviewers: 2, approvedReviewers: 1, requiresCodeowners: true, failureReasons: ["code_owner_review_required"] },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const groups = core.codeOwnerGroups({ paths: ["pay/a.ts", "infra/b.tf"], codeowners: owners, mergeBox, reviewRequests: {} });
+  assert.equal(groups.find((g) => g.owners[0] === "my-org/payments").status, "approved");
+  const infra = groups.find((g) => g.owners[0] === "my-org/infra");
+  assert.equal(infra.status, "waiting");
+  assert.deepEqual(infra.requested, []);
+});
+
+test("team owner matches slug forms, not other orgs", () => {
+  assert.equal(core.ownerMatches("my-org/payments", "payments"), true);
+  assert.equal(core.ownerMatches("my-org/payments", "@My-Org/Payments"), true);
+  assert.equal(core.ownerMatches("my-org/payments", "other/payments"), false);
+  assert.equal(core.ownerMatches("alice", "alicia"), false);
+});

@@ -1,0 +1,102 @@
+{
+  "pullRequest": {
+    "baseRefName": "master",
+    "latestOpinionatedReviews": [
+      {
+        "id": 6342049549,
+        "authorCanPushToRepository": true,
+        "author": {
+          "login": "waterfausett",
+          "avatarUrl": "https://avatars.githubusercontent.com/u/2652595?v=4",
+          "name": "waterfausett",
+          "url": "https://github.com/waterfausett"
+        },
+        "onBehalfOf": [],
+        "state": "APPROVED"
+      }
+    ],
+    "pendingReviewRequests": [],
+    "mergeStateStatus": "UNSTABLE"
+  },
+  "mergeRequirements": {
+    "state": "MERGEABLE",
+    "conditions": [
+      {
+        "type": "PULL_REQUEST_STATE",
+        "displayName": "Pull request state",
+        "description": "Pull request must be open and not in draft mode in order to be merged",
+        "message": null,
+        "result": "PASSED"
+      },
+      {
+        "type": "PULL_REQUEST_REPO_STATE",
+        "displayName": "Pull request repository state",
+        "description": "The repository must be not archived or locked",
+        "message": null,
+        "result": "PASSED"
+      },
+      {
+        "type": "PULL_REQUEST_USER_STATE",
+        "displayName": "Pull request user state",
+        "description": "The user must have push access to the repo and a verified email",
+        "message": null,
+        "result": "PASSED",
+        "failedSubConditions": []
+      },
+      {
+        "type": "PULL_REQUEST_RULES",
+        "displayName": "Repo rules",
+        "description": "Pull request repository rules",
+        "message": null,
+        "result": "PASSED",
+        "ruleRollups": [
+          {
+            "ruleType": "PULL_REQUEST",
+            "displayName": "Require a pull request before merging",
+            "message": "<div></div>",
+            "result": "PASSED",
+            "bypassable": true,
+            "metadata": {
+              "proofOfPresence": null,
+              "requiredReviewers": 1,
+              "approvedReviewers": 1,
+              "requiresCodeowners": true,
+              "failureReasons": []
+            }
+          }
+        ]
+      },
+      {
+        "type": "PULL_REQUEST_MERGE_CONFLICT_STATE",
+        "displayName": "Pull request merge conflict state",
+        "description": "The pull request must not have any unresolved merge conflicts",
+        "message": null,
+        "result": "PASSED",
+        "conflicts": null,
+        "isConflictResolvableInWeb": null,
+        "webEditorConflictResolution": null
+      },
+      {
+        "type": "PULL_REQUEST_MERGE_METHOD",
+        "displayName": "Pull request merge method",
+        "description": "The selected merge method must be valid for the base repository.",
+        "message": null,
+        "result": "PASSED"
+      },
+      {
+        "type": "STACK",
+        "displayName": "Stacked PR conditions",
+        "description": "Stacked pull requests must be up-to-date to merge",
+        "message": null,
+        "result": "PASSED",
+        "stack": null,
+        "isStacked": false,
+        "entries": []
+      }
+    ],
+    "defaultCommitAuthorEmail": "waterfausett@gmail.com",
+    "commitMessageHeadline": "Merge pull request #8 from waterfausett/spike/bot-pr",
+    "commitMessageBody": "Spike: bot-authored PR (required approvals test)",
+    "possibleCommitAuthorEmails": []
+  }
+}
