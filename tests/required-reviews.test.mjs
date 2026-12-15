@@ -11,7 +11,7 @@ const region = (name) => {
 };
 const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
 const core = new Function(
-  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath };`,
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath, hasMergeConflict };`,
 )();
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
 
@@ -115,6 +115,27 @@ test("picks an allowed merge method when merge commits are off", () => {
   assert.equal(core.allowedMergeMethod({ mergeRequirements: { conditions: [failed] }, pullRequest: { viewerMergeActions: actions } }), "SQUASH");
   assert.equal(core.allowedMergeMethod({ mergeRequirements: { conditions: [failed] }, pullRequest: {} }), "SQUASH");
   assert.equal(core.allowedMergeMethod(fixture("merge-box-waiting.json")), null);
+});
+
+test("spots merge conflicts, when GitHub skips the review rules", () => {
+  const conflict = { type: "PULL_REQUEST_MERGE_CONFLICT_STATE", result: "FAILED" };
+  assert.equal(core.hasMergeConflict({ mergeRequirements: { conditions: [conflict, { type: "PULL_REQUEST_RULES", result: "PASSED", ruleRollups: [] }] } }), true);
+  assert.equal(core.hasMergeConflict({ mergeRequirements: { conditions: [{ ...conflict, result: "PASSED" }] } }), false);
+  assert.equal(core.hasMergeConflict(fixture("merge-box-waiting.json")), false);
+  assert.equal(core.hasMergeConflict(null), false);
+});
+
+test("leaves the PR author out of the owners who could approve", () => {
+  const codeowners = core.parseCodeowners("*.js @alice @bob\n*.md @alice\n*.css @alice @org/web\n");
+  const groups = core.codeOwnerGroups({ paths: ["a.js", "b.md", "c.css"], codeowners, mergeBox: null, reviewRequests: null, author: "Alice" });
+  const by = (file) => groups.find((g) => g.files.includes(file));
+  assert.deepEqual(by("a.js").owners, ["bob"]);
+  assert.deepEqual(by("c.css").owners, ["org/web"]);
+  assert.deepEqual(by("b.md").owners, []);
+  assert.equal(by("b.md").onlyAuthor, true);
+  assert.equal(by("a.js").onlyAuthor, undefined);
+  const steps = core.fastestPath(groups);
+  assert.equal(steps.flatMap((s) => s.groups).some((g) => g.onlyAuthor), false);
 });
 
 test("matches team requests by their org/slug login", () => {

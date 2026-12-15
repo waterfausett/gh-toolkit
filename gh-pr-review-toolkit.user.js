@@ -1073,6 +1073,10 @@
     return (methods.find((m) => m.isDefault && m.allowableStatus !== "DISALLOWED") ?? methods.find((m) => m.allowableStatus !== "DISALLOWED"))?.name ?? "SQUASH";
   };
 
+  // GitHub skips the review rules while a PR has merge conflicts (ruleRollups comes back empty), so nothing about reviews can be trusted then.
+  const hasMergeConflict = (mergeBox) =>
+    (mergeBox?.mergeRequirements?.conditions ?? []).some((c) => c.type === "PULL_REQUEST_MERGE_CONFLICT_STATE" && c.result === "FAILED");
+
   const onBehalfOfNames = (review) =>
     (review.onBehalfOf ?? []).flatMap((team) =>
       typeof team === "string" ? [team] : [team.combinedSlug, team.slug, team.name, team.login].filter(Boolean),
@@ -1083,7 +1087,9 @@
   // Groups changed files by the owners of their last matching CODEOWNERS line; one approval from any owner in a group covers it.
   // Status: approved, changes (an owner requested changes), waiting (still needed), covered (GitHub's code owner requirement is met without this group's own approval),
   // satisfied (GitHub isn't waiting on it while waiting on others, e.g. an owner without write access), optional (code owner review isn't required).
-  const codeOwnerGroups = ({ paths, codeowners, mergeBox, reviewRequests }) => {
+  // author: the PR's author, who can't approve their own PR, so they're left out of each group's owners.
+  // A group the author alone owns keeps no owners and is marked onlyAuthor: no approval can clear it.
+  const codeOwnerGroups = ({ paths, codeowners, mergeBox, reviewRequests, author }) => {
     const requirement = reviewRequirement(mergeBox);
     const reviews = mergeBox?.pullRequest?.latestOpinionatedReviews ?? [];
     const requests = [...(reviewRequests?.pendingReviewRequests ?? []), ...(mergeBox?.pullRequest?.pendingReviewRequests ?? [])]
@@ -1094,7 +1100,10 @@
       const rule = codeowners?.findLast((r) => r.re.test(path));
       if (!rule?.owners.length) continue;
       const key = [...rule.owners].sort().join(" ");
-      if (!groups.has(key)) groups.set(key, { owners: rule.owners, files: [] });
+      if (!groups.has(key)) {
+        const owners = rule.owners.filter((owner) => !(author && !owner.includes("/") && ownerMatches(owner, author)));
+        groups.set(key, { owners, files: [], ...(owners.length ? {} : { onlyAuthor: true, author }) });
+      }
       groups.get(key).files.push(path);
     }
     const trustWaiting = requirement?.codeownersPending && requirement.waitingOn.length > 0;
@@ -1119,7 +1128,8 @@
   };
   // The fewest approvals that clear every group: each step is a set of interchangeable owners (any one of them will do) and the groups that step clears.
   // Exact for up to maxExact approvals, greedy beyond that.
-  const fastestPath = (groups, maxExact = 4) => {
+  const fastestPath = (allGroups, maxExact = 4) => {
+    const groups = allGroups.filter((g) => g.owners.length);
     if (!groups.length) return [];
     const owners = [...new Set(groups.flatMap((g) => g.owners))];
     const covers = new Map(owners.map((o) => [o, groups.filter((g) => g.owners.includes(o))]));
@@ -1176,7 +1186,8 @@
     const method = allowedMergeMethod(mergeBox);
     if (method && method !== "MERGE") mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
     if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
-    return mergeBox?.mergeRequirements ? { mergeBox, reviewRequests } : { error: true };
+    if (!mergeBox?.mergeRequirements) return { error: true };
+    return hasMergeConflict(mergeBox) ? { conflict: true } : { mergeBox, reviewRequests };
   };
 
   const sha256Hex = async (text) => {
@@ -2949,11 +2960,19 @@
   };
 
   const ownerLabel = (owners) => owners.map((owner) => `@${owner}`).join(" or ");
+  const groupLabel = (group) => (group.onlyAuthor ? `only @${group.author}, the PR's author` : ownerLabel(group.owners));
+
+  // The PR's author, from the header: the overview's attribution line, or the classic header's author link.
+  const prAuthor = () => {
+    const link = document.querySelector("[class*='attribution__'] a[data-hovercard-type], .gh-header-meta a.author");
+    const login = link && new URL(link.href, location.origin).pathname.split("/")[1];
+    return login ? normOwner(login) : null;
+  };
 
   const currentOwnerGroups = () => {
     const data = state.reviewData;
-    if (!data || data.error || !state.codeowners || !state.files) return [];
-    return codeOwnerGroups({ paths: state.files.map((f) => f.filename), codeowners: state.codeowners, mergeBox: data.mergeBox, reviewRequests: data.reviewRequests });
+    if (!data || data.error || data.conflict || !state.codeowners || !state.files) return [];
+    return codeOwnerGroups({ paths: state.files.map((f) => f.filename), codeowners: state.codeowners, mergeBox: data.mergeBox, reviewRequests: data.reviewRequests, author: prAuthor() });
   };
 
   // GitHub's Reviewers sidebar: the overview's section, or the classic Conversation sidebar item.
@@ -3036,6 +3055,17 @@
   const explainGroup = (group, { listed, key, mine, showStatus }) => {
     const files = group.files;
     const names = [];
+    if (group.onlyAuthor) {
+      names.push(
+        h(
+          "span",
+          { class: "prr-owner", title: `@${group.author} wrote this PR and can't approve it` },
+          ownerAvatar(group.author, 16),
+          ownerShort(group.author),
+          h("span", { class: "prr-label prr-label-bad" }, "author, can't approve"),
+        ),
+      );
+    }
     group.owners.forEach((owner, i) => {
       if (i) names.push(h("span", { class: "prr-or" }, " or "));
       const st = showStatus ? null : ownerState(group, owner, listed);
@@ -3128,7 +3158,7 @@
 
   const openReviewsExplainer = () => {
     const data = state.reviewData;
-    const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
+    const requirement = data?.mergeBox ? reviewRequirement(data.mergeBox) : null;
     const groups = currentOwnerGroups().sort((a, b) => OWNER_STATUS[a.status].order - OWNER_STATUS[b.status].order || b.files.length - a.files.length);
     const sidebar = reviewersSidebar();
     const listed = sidebar ? sidebarReviewers(sidebar).map((r) => r.name) : [];
@@ -3143,7 +3173,12 @@
 
     const top = [];
     if (data?.error) top.push(h("p", { class: "prr-explain-lede" }, "Couldn't read GitHub's merge requirements for this PR. Refresh the panel (↻) to try again."));
-    else if (!requirement) top.push(h("p", { class: "prr-explain-lede" }, "This branch has no review rules, so no approvals are required to merge."));
+    else if (data?.conflict) {
+      top.push(
+        h("p", { class: "prr-explain-lede" }, "Resolve the merge conflicts first"),
+        h("p", { class: "prr-muted" }, "GitHub doesn't check review rules while a PR has merge conflicts, so who still needs to approve can't be worked out yet. Once the conflicts are resolved, this shows what's needed to merge."),
+      );
+    } else if (!requirement) top.push(h("p", { class: "prr-explain-lede" }, "This branch has no review rules, so no approvals are required to merge."));
     else {
       const short = Math.max(0, requirement.required - requirement.approved);
       const ownersNeeded = requirement.codeownersPending ? steps.length : 0;
@@ -3174,6 +3209,18 @@
         if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "group")}.`);
         if (notes.length) top.push(h("p", { class: "prr-explain-note" }, notes.join(" ")));
       }
+    }
+
+    const authorOnly = open.filter((g) => g.onlyAuthor);
+    if (authorOnly.length) {
+      const files = authorOnly.reduce((sum, g) => sum + g.files.length, 0);
+      top.push(
+        h(
+          "p",
+          { class: "prr-explain-note" },
+          `${plural(files, "file")} ${files === 1 ? "is" : "are"} owned only by @${authorOnly[0].author}, who wrote this PR and can't approve it. No approval can clear ${files === 1 ? "it" : "them"}: an admin has to bypass the rule, or CODEOWNERS needs another owner for ${files === 1 ? "that file" : "those files"}.`,
+        ),
+      );
     }
 
     openModal(
@@ -3243,9 +3290,9 @@
     sidebarNames = { key: state.pr.key, names };
 
     const data = state.reviewData;
-    const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
+    const requirement = data?.mergeBox ? reviewRequirement(data.mergeBox) : null;
     const groups = currentOwnerGroups();
-    if (data && (requirement || groups.length)) placeExplainButton(sidebar);
+    if (data && (data.conflict || requirement || groups.length)) placeExplainButton(sidebar);
     const fileCount = (list) => list.reduce((sum, g) => sum + g.files.length, 0);
 
     const tags = listed.map(({ name, row, link }) => {
@@ -3268,7 +3315,7 @@
       return { row, link, tag: REVIEWER_TAG[status], title };
     });
 
-    const missing = groups.filter((g) => g.status === "waiting" && !g.owners.some((owner) => listed.some((r) => ownerMatches(owner, r.name))));
+    const missing = groups.filter((g) => g.status === "waiting" && !g.onlyAuthor && !g.owners.some((owner) => listed.some((r) => ownerMatches(owner, r.name))));
     const anyoneShort = requirement && requirement.approved < requirement.required ? requirement.required - requirement.approved : 0;
     const sig = JSON.stringify([tags.map((t) => [t.link.href, t.tag?.text, t.title]), missing.map((g) => [g.owners, g.files.length]), anyoneShort, requirement?.codeownersPending]);
     const placed = sidebar.querySelectorAll(".prr-rev-tag").length === tags.filter((t) => t.tag).length;
@@ -3295,13 +3342,13 @@
           {
             href: "#",
             class: "prr-rev-missing-row",
-            title: `One approval from ${ownerLabel(g.owners)} covers:\n${g.files.slice(0, 20).join("\n")}${g.files.length > 20 ? `\n…and ${g.files.length - 20} more` : ""}`,
+            title: `One approval from ${groupLabel(g)} covers:\n${g.files.slice(0, 20).join("\n")}${g.files.length > 20 ? `\n…and ${g.files.length - 20} more` : ""}`,
             onclick: (e) => {
               e.preventDefault();
               jumpToFile(g.files[0]);
             },
           },
-          h("span", { class: "prr-owner-name" }, ownerLabel(g.owners)),
+          h("span", { class: "prr-owner-name" }, groupLabel(g)),
           h("span", { class: "prr-muted" }, `${g.files.length} file${g.files.length === 1 ? "" : "s"}`),
         ),
       ),
@@ -3317,6 +3364,7 @@
     if (!data) return null;
     const title = "Required reviews";
     if (data.error) return section(title, h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR"));
+    if (data.conflict) return section(title, h("div", { class: "prr-muted" }, "Resolve the merge conflicts to see who still needs to approve. GitHub doesn't check review rules until then."));
     const requirement = reviewRequirement(data.mergeBox);
     const groups = currentOwnerGroups();
     if (!requirement && !groups.length) return null;
@@ -3377,11 +3425,11 @@
             jumpToFile(group.files[0]);
           },
         },
-        h("span", { class: "prr-owner-name" }, ownerLabel(group.owners)),
+        h("span", { class: "prr-owner-name" }, groupLabel(group)),
         h(
           "span",
           { class: "prr-owner-meta" },
-          !onList(group) && (group.status === "waiting" || group.status === "optional")
+          !onList(group) && !group.onlyAuthor && (group.status === "waiting" || group.status === "optional")
             ? badge("not requested", group.status === "waiting" ? "warn" : "muted")
             : null,
           h("span", { class: "prr-muted" }, `${files} file${files === 1 ? "" : "s"}`),
