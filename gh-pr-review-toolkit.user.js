@@ -2961,6 +2961,149 @@
     satisfied: { tone: "muted", text: "not blocking" },
   };
 
+  // Where each owner of a group stands, for the explainer.
+  const ownerState = (group, owner, listed) => {
+    const isTeam = owner.includes("/");
+    if (!isTeam && group.approvedBy.some((login) => ownerMatches(owner, login))) return { text: "approved", tone: "done" };
+    if (!isTeam && group.changesBy.some((login) => ownerMatches(owner, login))) return { text: "changes requested", tone: "bad" };
+    if (group.requested.some((name) => ownerMatches(owner, name))) return { text: "requested", tone: "muted" };
+    if (listed.some((name) => ownerMatches(owner, name))) return { text: "in the list", tone: "muted" };
+    return { text: "not requested", tone: "warn" };
+  };
+
+  const EXPLAIN_HEAD = {
+    waiting: "Still needs 1 approval from any one of:",
+    changes: "Changes requested; needs 1 approval from any one of:",
+    approved: "Approved",
+    covered: "Covered: GitHub's code owner requirement is met for these files",
+    satisfied: "Not needed: GitHub isn't waiting on these owners",
+    optional: "Optional: this branch doesn't require code owner review",
+  };
+
+  const explainGroup = (group, listed) => {
+    const info = OWNER_STATUS[group.status];
+    const files = group.files;
+    const by = group.approvedBy.length ? ` by ${group.approvedBy.map((l) => `@${l}`).join(", ")}` : "";
+    return h(
+      "div",
+      { class: "prr-explain-group" },
+      h("div", { class: "prr-row" }, h("span", { class: "prr-explain-head" }, group.status === "approved" ? `Approved${by}` : EXPLAIN_HEAD[group.status]), badge(info.text, info.tone)),
+      h(
+        "div",
+        { class: "prr-explain-owners" },
+        ...group.owners.map((owner) => {
+          const st = ownerState(group, owner, listed);
+          return h(
+            "div",
+            { class: "prr-row" },
+            h("span", {}, `@${owner}`, owner.includes("/") ? h("span", { class: "prr-muted" }, " (any member)") : null),
+            group.status === "waiting" || group.status === "changes" ? badge(st.text, st.tone) : null,
+          );
+        }),
+      ),
+      h(
+        "details",
+        { class: "prr-explain-files" },
+        h("summary", { class: "prr-muted" }, `Covers ${plural(files.length, "file")}`),
+        ...files.slice(0, 15).map((path) =>
+          h(
+            "a",
+            {
+              href: "#",
+              class: "prr-block",
+              title: path,
+              onclick: (e) => {
+                e.preventDefault();
+                closeModal();
+                jumpToFile(path);
+              },
+            },
+            path,
+          ),
+        ),
+        files.length > 15 ? h("div", { class: "prr-muted" }, `and ${files.length - 15} more`) : null,
+      ),
+    );
+  };
+
+  const openReviewsExplainer = () => {
+    const data = state.reviewData;
+    const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
+    const groups = currentOwnerGroups().sort((a, b) => OWNER_STATUS[a.status].order - OWNER_STATUS[b.status].order || b.files.length - a.files.length);
+    const sidebar = reviewersSidebar();
+    const listed = sidebar ? sidebarReviewers(sidebar).map((r) => r.name) : [];
+    const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
+    const rest = groups.filter((g) => !open.includes(g));
+
+    const summary = [];
+    if (data?.error) summary.push(h("div", { class: "prr-muted" }, "Couldn't read GitHub's merge requirements for this PR."));
+    else if (!requirement) summary.push(h("div", {}, "This branch has no review rules: no approvals are required to merge. CODEOWNERS groups below are for reference."));
+    else {
+      const short = Math.max(0, requirement.required - requirement.approved);
+      summary.push(
+        h(
+          "div",
+          { class: "prr-row" },
+          h("span", {}, `${plural(requirement.required, "approval")} from anyone with write access`),
+          badge(short ? `${short} more needed` : "✓ met", short ? "bad" : "done"),
+        ),
+      );
+      if (requirement.requiresCodeowners) {
+        summary.push(
+          h(
+            "div",
+            { class: "prr-row" },
+            h("span", {}, `Code owner approval for every changed file`),
+            badge(requirement.codeownersPending ? `${plural(open.length || 1, "group")} waiting` : "✓ met", requirement.codeownersPending ? "bad" : "done"),
+          ),
+        );
+      }
+      if (requirement.message) summary.push(h("div", { class: "prr-muted" }, `GitHub: ${requirement.message}`));
+    }
+
+    openModal(
+      "reviews",
+      "What's needed to merge",
+      h("div", { class: "prr-section" }, ...summary),
+      open.length ? h("div", { class: "prr-section" }, h("div", { class: "prr-title" }, "Waiting on"), ...open.map((g) => explainGroup(g, listed))) : null,
+      rest.length
+        ? h(
+            "div",
+            { class: "prr-section" },
+            h("details", { open: !open.length }, h("summary", { class: "prr-title" }, `Other CODEOWNERS groups (${rest.length})`), ...rest.map((g) => explainGroup(g, listed))),
+          )
+        : null,
+      h(
+        "div",
+        { class: "prr-section prr-muted prr-explain-note" },
+        "Each changed file needs one approval from any one owner on its last matching CODEOWNERS line. A team counts when any member approves. One approval can cover several groups at once, and also counts toward the approval total.",
+      ),
+    );
+  };
+
+  const placeExplainButton = (sidebar) => {
+    if (sidebar.querySelector(".prr-rev-explain")) return;
+    const heading = sidebar.querySelector("h4, .discussion-sidebar-heading");
+    if (!heading) return;
+    heading.append(
+      h(
+        "button",
+        {
+          type: "button",
+          class: "prr-rev-explain",
+          title: "What's needed to merge (PR toolkit)",
+          "aria-label": "What's needed to merge",
+          onclick: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleModal("reviews", openReviewsExplainer);
+          },
+        },
+        "?",
+      ),
+    );
+  };
+
   const decorateReviewers = () => {
     const sidebar = config.features.requiredReviews && state.pr ? reviewersSidebar() : null;
     if (!sidebar) return;
@@ -2972,6 +3115,7 @@
     const data = state.reviewData;
     const requirement = data && !data.error ? reviewRequirement(data.mergeBox) : null;
     const groups = currentOwnerGroups();
+    if (data && (requirement || groups.length)) placeExplainButton(sidebar);
     const fileCount = (list) => list.reduce((sum, g) => sum + g.files.length, 0);
 
     const tags = listed.map(({ name, row, link }) => {
@@ -3068,7 +3212,7 @@
           ),
         );
       }
-      if (requirement.message) head.push(h("div", { class: "prr-muted prr-block", title: "GitHub's merge box" }, requirement.message));
+      if (requirement.message) head.push(h("div", { class: "prr-muted prr-block", title: requirement.message }, requirement.message));
     } else {
       head.push(h("div", { class: "prr-muted" }, "No review rules on this branch; CODEOWNERS groups for reference"));
     }
@@ -4451,6 +4595,20 @@
     .prr-badge.prr-muted { border: 1px solid var(--borderColor-default, #d0d7de); }
     .prr-owner-head { margin-top: 6px; font-size: 11px; }
     .prr-rev-tag { margin: 0 6px; flex: 0 0 auto; width: auto; white-space: nowrap; }
+    .prr-rev-explain { margin-left: 6px; width: 18px; height: 18px; padding: 0; flex: none; border-radius: 50%; font: 600 11px/16px inherit;
+      border: 1px solid var(--borderColor-default, #d0d7de); background: transparent; color: var(--fgColor-muted, #656d76); cursor: pointer; }
+    h4:has(> .prr-rev-explain), .discussion-sidebar-heading:has(> .prr-rev-explain) { display: flex; align-items: center; }
+    h4:has(> .prr-rev-explain) > :first-child { flex: 1; min-width: 0; }
+    .prr-rev-explain:hover { color: var(--fgColor-accent, #0969da); border-color: currentColor; }
+    #prr-modal[data-modal="reviews"] .prr-modal-card { width: min(520px, calc(100vw - 32px)); }
+    .prr-explain-group { padding: 8px 0; border-top: 1px solid var(--borderColor-muted, #d8dee4); }
+    .prr-explain-group:first-of-type { border-top: 0; }
+    .prr-explain-head { font-weight: 600; }
+    .prr-explain-owners { margin: 4px 0 2px 10px; }
+    .prr-explain-owners .prr-row { padding: 1px 0; }
+    .prr-explain-files { margin-left: 10px; font-size: 12px; }
+    .prr-explain-files summary { cursor: pointer; }
+    .prr-explain-note { font-size: 11px; }
     .prr-rev-missing { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--borderColor-muted, #d8dee4); font-size: 12px; }
     .prr-rev-missing-title { font-weight: 600; color: var(--fgColor-danger, #d1242f); margin-bottom: 2px; }
     .prr-rev-missing-row { display: flex; justify-content: space-between; gap: 8px; color: inherit; text-decoration: none; padding: 2px 0; }
