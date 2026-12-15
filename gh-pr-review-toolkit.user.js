@@ -1189,10 +1189,16 @@
   const loadReviewData = async (pr) => {
     const base = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}/page_data`;
     const mergeBoxFor = (method) => fetchJson(`${base}/merge_box?merge_method=${method}&bypass_requirements=false`);
-    let [mergeBox, reviewRequests] = await Promise.all([mergeBoxFor("MERGE"), fetchJson(`${base}/review_requests`)]);
-    // Rules are checked for the chosen merge method; where merge commits aren't allowed, ask again with the repo's default.
+    // Rules are checked for the chosen merge method; where it isn't allowed, ask again with the repo's default.
+    // The method that worked is remembered per repo, so later PRs there need one merge_box call, not two.
+    const methodKey = `v3:mergeMethod:${pr.owner}/${pr.repo}`.toLowerCase();
+    const tried = store.get(methodKey, "MERGE");
+    let [mergeBox, reviewRequests] = await Promise.all([mergeBoxFor(tried), fetchJson(`${base}/review_requests`)]);
     const method = allowedMergeMethod(mergeBox);
-    if (method && method !== "MERGE") mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
+    if (method && method !== tried) {
+      mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
+      store.set(methodKey, method);
+    }
     if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
     if (!mergeBox?.mergeRequirements) return { error: true };
     return hasMergeConflict(mergeBox) ? { conflict: true } : { mergeBox, reviewRequests };
@@ -1203,7 +1209,9 @@
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   };
 
-  const loadData = async (pr) => {
+  let currentLoad = Promise.resolve();
+  const loadData = (pr) => (currentLoad = loadDataNow(pr));
+  const loadDataNow = async (pr) => {
     const [diffText, codeowners, commitOids, reviewData] = await Promise.all([
       fetchText(`https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}.diff`),
       loadCodeowners(pr),
@@ -1226,6 +1234,7 @@
       pathToId: new Map([...hashToPath].map(([id, path]) => [path, id])),
       commitOids,
       reviewData,
+      reviewLoadedAt: Date.now(),
     });
     leftoverCursor = -1;
     uncoveredCursor = -1;
@@ -1248,6 +1257,7 @@
       commitOids: null,
       coverage: null,
       reviewData: null,
+      reviewLoadedAt: 0,
     });
     clearTimeout(coveragePoll);
     userExpanded.clear();
@@ -3006,15 +3016,33 @@
   let reviewRefresh = 0;
 
   // The sidebar list changes when someone requests a reviewer or submits a review; refetch so "needed" and "not requested" stay true.
+  const refreshReviewData = async (pr) => {
+    const reviewData = await loadReviewData(pr);
+    if (state.pr?.key !== pr.key) return;
+    Object.assign(state, { reviewData, reviewLoadedAt: Date.now(), version: state.version + 1 });
+    renderPanel(true);
+    decorateReviewers();
+  };
   const refreshReviewDataSoon = (pr) => {
     clearTimeout(reviewRefresh);
-    reviewRefresh = setTimeout(async () => {
-      const reviewData = await loadReviewData(pr);
-      if (state.pr?.key !== pr.key) return;
-      Object.assign(state, { reviewData, version: state.version + 1 });
-      renderPanel(true);
-      decorateReviewers();
-    }, 800);
+    reviewRefresh = setTimeout(() => refreshReviewData(pr), 800);
+  };
+
+  // The ? opens at once; it waits for the toolkit's first load, and refetches review data that may be out of date
+  // (a PR with conflicts, which a push may have fixed, or data older than 30 seconds).
+  const showReviewsExplainer = async () => {
+    const pr = state.pr;
+    if (!pr) return;
+    const loaded = state.loadedAt > 0;
+    const stale = !loaded || state.reviewData?.conflict || Date.now() - state.reviewLoadedAt > 30_000;
+    if (!stale) return openReviewsExplainer();
+    openModal("reviews", "What's needed to merge", h("div", { class: "prr-section prr-explain-top" }, h("p", { class: "prr-muted" }, "Checking GitHub's merge requirements…")));
+    await currentLoad;
+    if (loaded || Date.now() - state.reviewLoadedAt > 30_000) await refreshReviewData(pr);
+    const modal = document.getElementById("prr-modal");
+    if (state.pr?.key !== pr.key || modal?.dataset.modal !== "reviews") return;
+    closeModal();
+    openReviewsExplainer();
   };
 
   // Only what the shield and GitHub's own status icons don't say: still required, or requested but no longer blocking.
@@ -3281,7 +3309,7 @@
           onclick: (e) => {
             e.preventDefault();
             e.stopPropagation();
-            toggleModal("reviews", openReviewsExplainer);
+            toggleModal("reviews", showReviewsExplainer);
           },
         },
         "?",
@@ -3300,7 +3328,8 @@
     const data = state.reviewData;
     const requirement = data?.mergeBox ? reviewRequirement(data.mergeBox) : null;
     const groups = currentOwnerGroups();
-    if (data && (data.conflict || requirement || groups.length)) placeExplainButton(sidebar);
+    if (!state.loadedAt || (data && (data.conflict || data.error || requirement || groups.length))) placeExplainButton(sidebar);
+    else sidebar.querySelector(".prr-rev-explain")?.remove();
     const fileCount = (list) => list.reduce((sum, g) => sum + g.files.length, 0);
 
     const tags = listed.map(({ name, row, link }) => {
