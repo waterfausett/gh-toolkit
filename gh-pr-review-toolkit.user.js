@@ -2989,7 +2989,7 @@
             : "; GitHub's code owner requirement is already met for them, so this review won't block merging"
         }`,
         others.length ? `Shared with ${others.map((o) => `@${o}`).join(", ")}: one approval from any of them covers it` : null,
-        status === "waiting" && !mine.some((g) => g.requested.length) ? "Not currently requested: re-request their review to notify them" : null,
+        status === "waiting" && !mine.some((g) => g.requested.length) ? "No pending request: re-request their review to notify them" : null,
       ].filter(Boolean).join("\n");
       return { row, link, tag: REVIEWER_TAG[status], title };
     });
@@ -3002,9 +3002,13 @@
     sidebar.dataset.prrSig = sig;
 
     sidebar.querySelectorAll(".prr-rev-tag, .prr-rev-missing").forEach((el) => el.remove());
-    for (const { link, tag, title } of tags) {
+    for (const { row, link, tag, title } of tags) {
       if (!tag) continue;
-      link.after(h("span", { class: `prr-badge prr-${tag.tone} prr-rev-tag`, title }, tag.text));
+      const el = h("span", { class: `prr-badge prr-${tag.tone} prr-rev-tag`, title }, tag.text);
+      // Beside GitHub's own status icons on the right: user and team rows lay out their names differently, but share that slot.
+      const icons = row.querySelector("[class*='indicators__']");
+      if (icons && row.contains(link)) icons.prepend(el);
+      else link.after(el);
     }
     if (!missing.length && !anyoneShort) return;
     const extra = h(
@@ -3069,6 +3073,9 @@
       head.push(h("div", { class: "prr-muted" }, "No review rules on this branch; CODEOWNERS groups for reference"));
     }
 
+    const sidebar = reviewersSidebar();
+    const listed = sidebar ? sidebarReviewers(sidebar).map((r) => r.name) : [];
+    const onList = (group) => group.requested.length > 0 || group.owners.some((owner) => listed.some((name) => ownerMatches(owner, name)));
     const sorted = groups.sort((a, b) => OWNER_STATUS[a.status].order - OWNER_STATUS[b.status].order || b.files.length - a.files.length);
     const rows = sorted.slice(0, MAX_PANEL_ROWS).map((group) => {
       const info = OWNER_STATUS[group.status];
@@ -3080,7 +3087,9 @@
             ? "GitHub's code owner requirement is met for these files: another owner's approval counted (for example a member of this team)"
             : group.requested.length
               ? `Requested: ${group.requested.map((owner) => `@${owner}`).join(", ")}`
-              : "Not requested";
+              : onList(group)
+                ? "In the Reviewers list"
+                : "Not requested";
       const files = group.files.length;
       const tip = [who, "", ...group.files.slice(0, 20), files > 20 ? `…and ${files - 20} more` : null].filter((line) => line != null).join("\n");
       return h(
@@ -3098,7 +3107,7 @@
         h(
           "span",
           { class: "prr-owner-meta" },
-          !group.requested.length && (group.status === "waiting" || group.status === "optional")
+          !onList(group) && (group.status === "waiting" || group.status === "optional")
             ? badge("not requested", group.status === "waiting" ? "warn" : "muted")
             : null,
           h("span", { class: "prr-muted" }, `${files} file${files === 1 ? "" : "s"}`),
@@ -4441,7 +4450,7 @@
     .prr-on { font-weight: 600; background: var(--bgColor-accent-muted, #ddf4ff); }
     .prr-badge.prr-muted { border: 1px solid var(--borderColor-default, #d0d7de); }
     .prr-owner-head { margin-top: 6px; font-size: 11px; }
-    .prr-rev-tag { margin-left: 6px; flex-shrink: 0; }
+    .prr-rev-tag { margin: 0 6px; flex: 0 0 auto; width: auto; white-space: nowrap; }
     .prr-rev-missing { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--borderColor-muted, #d8dee4); font-size: 12px; }
     .prr-rev-missing-title { font-weight: 600; color: var(--fgColor-danger, #d1242f); margin-bottom: 2px; }
     .prr-rev-missing-row { display: flex; justify-content: space-between; gap: 8px; color: inherit; text-decoration: none; padding: 2px 0; }
