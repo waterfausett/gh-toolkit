@@ -4598,7 +4598,8 @@
     /* Overlaid just left of GitHub's gear, which lives inside the heading's own button, so nothing in the heading moves. */
     h4:has(> .prr-rev-explain), .discussion-sidebar-heading:has(> .prr-rev-explain) { position: relative; }
     .prr-rev-explain { position: absolute; right: 26px; top: 50%; transform: translateY(-50%); z-index: 1;
-      width: 18px; height: 18px; padding: 0; border-radius: 50%; font: 600 11px/16px inherit;
+      display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+      width: 18px; height: 18px; padding: 0; border-radius: 50%; font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1;
       border: 1px solid var(--borderColor-default, #d0d7de); background: var(--bgColor-default, #fff); color: var(--fgColor-muted, #656d76); cursor: pointer; }
     .prr-rev-explain:hover { color: var(--fgColor-accent, #0969da); border-color: currentColor; }
     #prr-modal[data-modal="reviews"] .prr-modal-card { width: min(520px, calc(100vw - 32px)); }
