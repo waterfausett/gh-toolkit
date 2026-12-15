@@ -3278,7 +3278,7 @@
               "div",
               { class: "prr-unblock" },
               checkIcon(),
-              h("span", {}, h("strong", {}, "Your approval would unblock this."), h("span", { class: "prr-unblock-sub" }, " No other reviews are needed.")),
+              h("strong", {}, "Your approval would unblock this."),
             ),
           );
         } else {
@@ -4799,7 +4799,6 @@
     .prr-explain-note { margin: 8px 0 0; font-size: 12px; color: var(--fgColor-muted, #656d76); }
     .prr-unblock { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--borderColor-success-muted, #4ac26b66); border-radius: 6px; background: var(--bgColor-success-muted, #dafbe1); font-size: 13px; line-height: 20px; }
     .prr-unblock-icon { flex: none; margin-top: 2px; color: var(--fgColor-success, #1a7f37); }
-    .prr-unblock-sub { color: var(--fgColor-muted, #656d76); }
     .prr-av { flex: none; border-radius: 50%; vertical-align: middle; background: var(--bgColor-muted, #f6f8fa); }
     .prr-av-team { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--fgColor-muted, #656d76);
       box-shadow: inset 0 0 0 1px var(--borderColor-default, #d0d7de); }
