@@ -327,6 +327,8 @@ GitHub's sidebar shows who was *requested*, not whose approval is *required*. Th
 - **Code owners** `waiting` or ✓, with GitHub's own "Waiting on code owner review from …" message.
 - **CODEOWNERS groups**: changed files grouped by the owners of their last matching CODEOWNERS line. One approval from any owner in a group covers its files. Each group shows **needed**, **approved**, **changes requested**, **not needed** (GitHub isn't waiting on it, for example an owner without write access, whom GitHub ignores) or **optional** (the branch doesn't require code owner review). A needed group nobody has been asked to review gets a **not requested** tag: GitHub doesn't re-request after a review is dismissed or a request is removed. Hover a group for its files and who approved; click it to jump to its first file.
 
+GitHub's **Reviewers** sidebar gets the same answer: listed code owners are tagged **required** (red), **code owner ✓** or **code owner**, with their files and co-owners on hover, and required groups that aren't on the list appear under it as **Required, not requested**. Requesting someone or submitting a review refetches the data. Where a repo doesn't allow merge commits, rules are checked for its default merge method.
+
 Team approvals count through the review's "on behalf of" teams. The script can't look up team membership, so a team member's approval only counts for the team when GitHub recorded it on the team's behalf.
 </details>
 
