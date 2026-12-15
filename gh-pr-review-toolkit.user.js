@@ -3087,6 +3087,17 @@
   // Octicon people-16, so teams read the way GitHub draws them.
   const PEOPLE_PATH =
     "M2 5.5a3.5 3.5 0 1 1 5.898 2.549 5.508 5.508 0 0 1 3.034 4.084.75.75 0 1 1-1.482.235 4 4 0 0 0-7.9 0 .75.75 0 0 1-1.482-.236A5.507 5.507 0 0 1 3.102 8.05 3.493 3.493 0 0 1 2 5.5ZM11 4a3.001 3.001 0 0 1 2.22 5.018 5.01 5.01 0 0 1 2.56 3.012.749.749 0 0 1-.885.954.752.752 0 0 1-.549-.514 3.507 3.507 0 0 0-2.522-2.372.75.75 0 0 1-.574-.73v-.352a.75.75 0 0 1 .416-.672A1.5 1.5 0 0 0 11 5.5.75.75 0 0 1 11 4Zm-5.5-.5a2 2 0 1 0-.001 3.999A2 2 0 0 0 5.5 3.5Z";
+  const CHECK_CIRCLE_FILL_PATH =
+    "M8 16A8 8 0 1 1 8 0a8 8 0 0 1 0 16Zm3.78-9.72a.751.751 0 0 0-.018-1.042.751.751 0 0 0-1.042-.018L6.75 9.19 5.28 7.72a.751.751 0 0 0-1.042.018.751.751 0 0 0-.018 1.042l2 2a.75.75 0 0 0 1.06 0Z";
+  const checkIcon = () => {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    Object.entries({ viewBox: "0 0 16 16", width: 16, height: 16, "aria-hidden": "true", class: "prr-unblock-icon" }).forEach(([k, v]) => svg.setAttribute(k, v));
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", CHECK_CIRCLE_FILL_PATH);
+    path.setAttribute("fill", "currentColor");
+    svg.append(path);
+    return svg;
+  };
   const peopleIcon = () => {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 16 16");
@@ -3261,8 +3272,16 @@
         top.push(h("div", { class: "prr-path" }, ...rows));
         const notes = [];
         const clearsAll = myGroups.length > 0 && myGroups.length === open.length;
-        if (clearsAll && total === 1) notes.push("Your approval would unblock this.");
-        else {
+        if (clearsAll && total === 1) {
+          top.push(
+            h(
+              "div",
+              { class: "prr-unblock" },
+              checkIcon(),
+              h("span", {}, h("strong", {}, "Your approval would unblock this."), h("span", { class: "prr-unblock-sub" }, " No other reviews are needed.")),
+            ),
+          );
+        } else {
           if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
           if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
           else if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "waiting group")}.`);
@@ -4778,6 +4797,9 @@
     .prr-path-how { font-size: 12px; color: var(--fgColor-muted, #656d76); }
     .prr-explain-count { flex: none; font-size: 12px; color: var(--fgColor-muted, #656d76); font-variant-numeric: tabular-nums; }
     .prr-explain-note { margin: 8px 0 0; font-size: 12px; color: var(--fgColor-muted, #656d76); }
+    .prr-unblock { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--borderColor-success-muted, #4ac26b66); border-radius: 6px; background: var(--bgColor-success-muted, #dafbe1); font-size: 13px; line-height: 20px; }
+    .prr-unblock-icon { flex: none; margin-top: 2px; color: var(--fgColor-success, #1a7f37); }
+    .prr-unblock-sub { color: var(--fgColor-muted, #656d76); }
     .prr-av { flex: none; border-radius: 50%; vertical-align: middle; background: var(--bgColor-muted, #f6f8fa); }
     .prr-av-team { display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--fgColor-muted, #656d76);
       box-shadow: inset 0 0 0 1px var(--borderColor-default, #d0d7de); }
