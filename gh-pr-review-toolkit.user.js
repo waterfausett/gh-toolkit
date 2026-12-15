@@ -1081,7 +1081,8 @@
   const reviewerName = (reviewer) => reviewer?.displayLogin ?? reviewer?.login ?? reviewer?.combinedSlug ?? reviewer?.slug ?? reviewer?.name;
 
   // Groups changed files by the owners of their last matching CODEOWNERS line; one approval from any owner in a group covers it.
-  // Status: approved, changes (an owner requested changes), waiting (still needed), satisfied (GitHub needs nothing more from it), optional (code owner review isn't required).
+  // Status: approved, changes (an owner requested changes), waiting (still needed), covered (GitHub's code owner requirement is met without this group's own approval),
+  // satisfied (GitHub isn't waiting on it while waiting on others, e.g. an owner without write access), optional (code owner review isn't required).
   const codeOwnerGroups = ({ paths, codeowners, mergeBox, reviewRequests }) => {
     const requirement = reviewRequirement(mergeBox);
     const reviews = mergeBox?.pullRequest?.latestOpinionatedReviews ?? [];
@@ -1110,7 +1111,7 @@
       if (approvedBy.length) status = "approved";
       else if (changesBy.length) status = "changes";
       else if (!requirement?.requiresCodeowners) status = "optional";
-      else if (!requirement.codeownersPending) status = "satisfied";
+      else if (!requirement.codeownersPending) status = "covered";
       else if (trustWaiting) status = group.owners.some((owner) => requirement.waitingOn.some((name) => ownerMatches(owner, name))) ? "waiting" : "satisfied";
       else status = "waiting";
       return { ...group, status, approvedBy, changesBy, requested };
@@ -2905,6 +2906,7 @@
     waiting: { order: 0, tone: "bad", text: "needed" },
     changes: { order: 1, tone: "bad", text: "changes requested" },
     approved: { order: 2, tone: "done", text: "approved" },
+    covered: { order: 3, tone: "muted", text: "covered" },
     satisfied: { order: 3, tone: "muted", text: "not needed" },
     optional: { order: 4, tone: "muted", text: "optional" },
   };
@@ -2951,12 +2953,12 @@
     }, 800);
   };
 
+  // Only what the shield and GitHub's own status icons don't say: still required, or requested but no longer blocking.
   const REVIEWER_TAG = {
     waiting: { tone: "bad", text: "required" },
     changes: { tone: "bad", text: "required" },
-    approved: { tone: "done", text: "code owner ✓" },
-    satisfied: { tone: "muted", text: "code owner" },
-    optional: { tone: "muted", text: "code owner" },
+    covered: { tone: "muted", text: "not blocking" },
+    satisfied: { tone: "muted", text: "not blocking" },
   };
 
   const decorateReviewers = () => {
@@ -2977,10 +2979,15 @@
       if (!mine.length) return { row, link };
       const best = mine.reduce((a, b) => (OWNER_STATUS[a.status].order <= OWNER_STATUS[b.status].order ? a : b));
       const status = mine.some((g) => g.status === "waiting") ? "waiting" : best.status;
+      if (!REVIEWER_TAG[status]) return { row, link };
       const files = fileCount(mine);
       const others = [...new Set(mine.flatMap((g) => g.owners))].filter((owner) => !ownerMatches(owner, name));
       const title = [
-        `Code owner for ${files} changed file${files === 1 ? "" : "s"}${status === "waiting" ? "; an approval is still required" : ""}`,
+        `Code owner for ${files} changed file${files === 1 ? "" : "s"}${
+          status === "waiting" || status === "changes"
+            ? "; an approval is still required"
+            : "; GitHub's code owner requirement is already met for them, so this review won't block merging"
+        }`,
         others.length ? `Shared with ${others.map((o) => `@${o}`).join(", ")}: one approval from any of them covers it` : null,
         status === "waiting" && !mine.some((g) => g.requested.length) ? "Not currently requested: re-request their review to notify them" : null,
       ].filter(Boolean).join("\n");
@@ -3069,9 +3076,11 @@
         ? `Approved by ${group.approvedBy.map((login) => `@${login}`).join(", ")}`
         : group.changesBy.length
           ? `Changes requested by ${group.changesBy.map((login) => `@${login}`).join(", ")}`
-          : group.requested.length
-            ? `Requested: ${group.requested.map((owner) => `@${owner}`).join(", ")}`
-            : "Not requested";
+          : group.status === "covered"
+            ? "GitHub's code owner requirement is met for these files: another owner's approval counted (for example a member of this team)"
+            : group.requested.length
+              ? `Requested: ${group.requested.map((owner) => `@${owner}`).join(", ")}`
+              : "Not requested";
       const files = group.files.length;
       const tip = [who, "", ...group.files.slice(0, 20), files > 20 ? `…and ${files - 20} more` : null].filter((line) => line != null).join("\n");
       return h(

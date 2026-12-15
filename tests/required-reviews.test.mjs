@@ -63,8 +63,8 @@ test("approval marks the owner's group approved", () => {
 
 test("without code owner rules, groups are optional", () => {
   const groups = core.codeOwnerGroups({ paths: ["src/invoice.ts"], codeowners: demoOwners, mergeBox: fixture("merge-box-no-codeowner.json"), reviewRequests: {} });
-  // That merge box requires code owners but says only more reviews are needed.
-  assert.equal(groups[0].status, "satisfied");
+  // That merge box requires code owners but only waits on more reviews, so the code owner part is met.
+  assert.equal(groups[0].status, "covered");
   assert.equal(core.codeOwnerGroups({ paths: ["src/invoice.ts"], codeowners: demoOwners, mergeBox: null })[0].status, "optional");
 });
 
