@@ -4595,10 +4595,11 @@
     .prr-badge.prr-muted { border: 1px solid var(--borderColor-default, #d0d7de); }
     .prr-owner-head { margin-top: 6px; font-size: 11px; }
     .prr-rev-tag { margin: 0 6px; flex: 0 0 auto; width: auto; white-space: nowrap; }
-    .prr-rev-explain { margin-left: 6px; width: 18px; height: 18px; padding: 0; flex: none; border-radius: 50%; font: 600 11px/16px inherit;
-      border: 1px solid var(--borderColor-default, #d0d7de); background: transparent; color: var(--fgColor-muted, #656d76); cursor: pointer; }
-    h4:has(> .prr-rev-explain), .discussion-sidebar-heading:has(> .prr-rev-explain) { display: flex; align-items: center; }
-    h4:has(> .prr-rev-explain) > :first-child { flex: 1; min-width: 0; }
+    /* Overlaid just left of GitHub's gear, which lives inside the heading's own button, so nothing in the heading moves. */
+    h4:has(> .prr-rev-explain), .discussion-sidebar-heading:has(> .prr-rev-explain) { position: relative; }
+    .prr-rev-explain { position: absolute; right: 26px; top: 50%; transform: translateY(-50%); z-index: 1;
+      width: 18px; height: 18px; padding: 0; border-radius: 50%; font: 600 11px/16px inherit;
+      border: 1px solid var(--borderColor-default, #d0d7de); background: var(--bgColor-default, #fff); color: var(--fgColor-muted, #656d76); cursor: pointer; }
     .prr-rev-explain:hover { color: var(--fgColor-accent, #0969da); border-color: currentColor; }
     #prr-modal[data-modal="reviews"] .prr-modal-card { width: min(520px, calc(100vw - 32px)); }
     .prr-explain-group { padding: 8px 0; border-top: 1px solid var(--borderColor-muted, #d8dee4); }
