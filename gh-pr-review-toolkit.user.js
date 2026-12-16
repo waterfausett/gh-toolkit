@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.20.1
+// @version      0.20.2
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -1206,7 +1206,8 @@
       mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
       store.set(methodKey, method);
     }
-    if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
+    // merge_box doesn't always say a PR is closed, and then it has no rules to report; the header's state label does.
+    if (prDoneOnPage() || (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN")) return null;
     if (!mergeBox?.mergeRequirements) return { error: true };
     return hasMergeConflict(mergeBox) ? { conflict: true } : { mergeBox, reviewRequests };
   };
@@ -3386,6 +3387,12 @@
   const decorateReviewers = () => {
     const sidebar = config.features.requiredReviews && state.pr ? reviewersSidebar() : null;
     if (!sidebar) return;
+    // A merged or closed PR has no merge requirements left to explain.
+    if (prDoneOnPage()) {
+      sidebar.querySelector(".prr-rev-explain")?.remove();
+      document.querySelectorAll(".prr-rev-missing").forEach((el) => el.remove());
+      return;
+    }
     const listed = sidebarReviewers(sidebar);
     const names = listed.map((r) => r.name).sort().join();
     if (sidebarNames.key === state.pr.key && sidebarNames.names !== names && state.reviewData) refreshReviewDataSoon(state.pr);
@@ -3440,7 +3447,7 @@
 
   // One line in the panel; the ? dialog has the detail, so the line opens it.
   const requiredReviewsSection = () => {
-    const data = config.features.requiredReviews ? state.reviewData : null;
+    const data = config.features.requiredReviews && !prDoneOnPage() ? state.reviewData : null;
     if (!data) return null;
     let text;
     let tone = "muted";
@@ -4423,6 +4430,10 @@
   // Both headers have a compact copy GitHub pins to the top once the real one scrolls away; .gh-header-sticky is the classic one.
   const PR_STATE_LABEL = "[data-component='StateLabel'][data-status], .gh-header-meta .State, .gh-header-sticky .State";
   const prIsDone = (label) => /merged|closed/i.test(label.dataset.status ?? label.className);
+  const prDoneOnPage = () => {
+    const label = document.querySelector(PR_STATE_LABEL);
+    return Boolean(label && prIsDone(label));
+  };
 
   // The first laid-out label outside the pinned copy gets the labelled buttons; every other one gets icons only.
   const isMainStateLabel = (label) => label.getClientRects().length > 0 && !label.closest(".gh-header-sticky") && ![...ancestors(label)].some(isPinned);
