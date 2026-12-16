@@ -1054,7 +1054,14 @@
     }
     if (!rules.length) return null;
     const reasons = [...new Set(rules.flatMap((rule) => rule.metadata.failureReasons ?? []))];
+    // Latest reviews still asking for changes from someone with write access: GitHub won't merge past them, however many approvals there are.
+    const changesBy = (mergeBox?.pullRequest?.latestOpinionatedReviews ?? [])
+      .filter((review) => review.state === "CHANGES_REQUESTED" && review.authorCanPushToRepository !== false)
+      .map((review) => normOwner(review.author?.login))
+      .filter(Boolean);
     return {
+      unmet: rules.some((rule) => rule.result === "FAILED"),
+      changesBy,
       required: Math.max(...rules.map((rule) => rule.metadata.requiredReviewers)),
       approved: Math.max(...rules.map((rule) => rule.metadata.approvedReviewers ?? 0)),
       requiresCodeowners: rules.some((rule) => rule.metadata.requiresCodeowners),
@@ -3249,10 +3256,24 @@
     } else if (!requirement) top.push(h("p", { class: "prr-explain-lede" }, "This branch has no review rules, so no approvals are required to merge."));
     else {
       const { short, ownersNeeded, total } = approvalsNeeded(requirement, steps);
-      if (!total) top.push(h("p", { class: "prr-explain-lede prr-explain-done" }, "Review requirements are met."));
-      else {
+      const blockers = requirement.changesBy;
+      const myBlock = blockers.some((login) => me.some((m) => ownerMatches(login, m)));
+      if (blockers.length) {
+        const one = blockers.length === 1;
+        top.push(
+          h("p", { class: "prr-explain-lede" }, `Changes requested by ${blockers.map((login) => `@${login}`).join(", ")}`),
+          h(
+            "p",
+            { class: "prr-muted" },
+            `GitHub won't merge while ${one ? "that review stands" : "those reviews stand"}, however many approvals there are. ${one ? "It clears" : "Each clears"} when ${one ? "they approve" : "its reviewer approves"} or the review is dismissed.${myBlock ? " One of them is yours: approving clears it." : ""}`,
+          ),
+        );
+      }
+      if (!total && !blockers.length && !requirement.unmet) top.push(h("p", { class: "prr-explain-lede prr-explain-done" }, "Review requirements are met."));
+      else if (!total && !blockers.length) top.push(h("p", { class: "prr-explain-lede" }, "GitHub still reports the review rules as unmet; see what it says below."));
+      else if (total) {
         const count = NUMBER_WORDS[total] ?? String(total);
-        top.push(h("p", { class: "prr-explain-lede" }, `${count} approval${total === 1 ? "" : "s"} will unblock this`));
+        top.push(h("p", { class: "prr-explain-lede" }, blockers.length ? `${count} more approval${total === 1 ? "" : "s"} needed too` : `${count} approval${total === 1 ? "" : "s"} will unblock this`));
         const rows = (requirement.codeownersPending ? steps : []).map((step) => pathRow(step, { open: open.length, mine }));
         if (short > ownersNeeded) {
           rows.push(
@@ -3272,7 +3293,8 @@
         top.push(h("div", { class: "prr-path" }, ...rows));
         const notes = [];
         const clearsAll = myGroups.length > 0 && myGroups.length === open.length;
-        if (clearsAll && total === 1) {
+        const othersBlock = blockers.some((login) => !me.some((m) => ownerMatches(login, m)));
+        if (clearsAll && total === 1 && !othersBlock) {
           top.push(
             h(
               "div",
@@ -3283,7 +3305,8 @@
           );
         } else {
           if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
-          if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
+          if (clearsAll && othersBlock) notes.push("Your approval would clear every waiting group.");
+          else if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
           else if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "waiting group")}.`);
         }
         if (notes.length) top.push(h("p", { class: "prr-explain-note" }, notes.join(" ")));
@@ -3431,7 +3454,9 @@
       else {
         const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
         const { total } = approvalsNeeded(requirement, fastestPath(open));
-        [text, tone] = total ? [`${NUMBER_WORDS[total] ?? total} approval${total === 1 ? "" : "s"} needed`, "bad"] : ["Requirements met", "done"];
+        if (requirement.changesBy.length) [text, tone] = ["Changes requested", "bad"];
+        else if (total) [text, tone] = [`${NUMBER_WORDS[total] ?? total} approval${total === 1 ? "" : "s"} needed`, "bad"];
+        else [text, tone] = requirement.unmet ? ["Review rules unmet", "warn"] : ["Requirements met", "done"];
       }
     }
     return inlineSection(
