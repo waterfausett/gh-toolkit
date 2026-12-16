@@ -211,3 +211,21 @@ test("fastest path: falls back to greedy past the exact limit", () => {
   assert.equal(steps.length, 6);
   assert.equal(new Set(steps.flatMap((s) => s.groups)).size, 6);
 });
+
+test("a standing changes request is reported even when every approval is in", () => {
+  const box = fixture("merge-box-approved.json");
+  box.pullRequest.latestOpinionatedReviews.push(
+    { id: 1, authorCanPushToRepository: true, author: { login: "Alice" }, onBehalfOf: [], state: "CHANGES_REQUESTED" },
+    { id: 2, authorCanPushToRepository: false, author: { login: "outsider" }, onBehalfOf: [], state: "CHANGES_REQUESTED" },
+  );
+  const r = core.reviewRequirement(box);
+  assert.deepEqual(r.changesBy, ["alice"]);
+  assert.equal(r.codeownersPending, false);
+});
+
+test("approved merge box: rules pass, no changes requested", () => {
+  const r = core.reviewRequirement(fixture("merge-box-approved.json"));
+  assert.equal(r.unmet, false);
+  assert.deepEqual(r.changesBy, []);
+  assert.equal(core.reviewRequirement(fixture("merge-box-no-codeowner.json")).unmet, true);
+});
