@@ -11,7 +11,7 @@ const region = (name) => {
 };
 const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
 const core = new Function(
-  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath, hasMergeConflict };`,
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath, hasMergeConflict, unmatchedWaiting, stepsToUnblock };`,
 )();
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
 
@@ -210,6 +210,46 @@ test("fastest path: falls back to greedy past the exact limit", () => {
   const steps = core.fastestPath(groups, 2);
   assert.equal(steps.length, 6);
   assert.equal(new Set(steps.flatMap((s) => s.groups)).size, 6);
+});
+
+test("an owner GitHub waits on that no open group names is still needed", () => {
+  // The toolkit's CODEOWNERS view can drift from GitHub's (default branch vs base, pattern quirks); GitHub's list wins.
+  const owners = core.parseCodeowners("/orch/ @tr/coco-file-orchestration\n");
+  const mergeBox = {
+    pullRequest: { latestOpinionatedReviews: [], pendingReviewRequests: [] },
+    mergeRequirements: {
+      conditions: [
+        {
+          type: "PULL_REQUEST_RULES",
+          ruleRollups: [
+            {
+              message: "<div>At least 1 approving review is required by reviewers with write access. Waiting on code owner review from tr/coconext-agents-code-owners.</div>",
+              metadata: { requiredReviewers: 1, approvedReviewers: 0, requiresCodeowners: true, failureReasons: ["code_owner_review_required"] },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const requirement = core.reviewRequirement(mergeBox);
+  const groups = core.codeOwnerGroups({ paths: ["orch/a.py"], codeowners: owners, mergeBox, reviewRequests: {} });
+  assert.equal(groups[0].status, "satisfied");
+  assert.deepEqual(core.unmatchedWaiting(requirement, groups), ["tr/coconext-agents-code-owners"]);
+  const waiting = [{ owners: ["tr/coconext-agents-code-owners"], files: ["x"], status: "waiting" }];
+  assert.deepEqual(core.unmatchedWaiting(requirement, waiting), []);
+  assert.deepEqual(core.unmatchedWaiting(null, groups), []);
+  const steps = core.stepsToUnblock(requirement, groups);
+  assert.equal(steps.length, 1);
+  assert.deepEqual(steps[0].owners, ["tr/coconext-agents-code-owners"]);
+  assert.equal(steps[0].fromGitHub, true);
+});
+
+test("a dir/* pattern matches only files directly in that directory", () => {
+  const owners = core.parseCodeowners("* @everyone\ndocs/* @docs-team\n/apps/ @apps-team\n");
+  const owner = (path) => owners.findLast((r) => r.re.test(path)).owners[0];
+  assert.equal(owner("docs/intro.md"), "docs-team");
+  assert.equal(owner("docs/deep/page.md"), "everyone");
+  assert.equal(owner("apps/web/main.ts"), "apps-team");
 });
 
 test("a standing changes request is reported even when every approval is in", () => {

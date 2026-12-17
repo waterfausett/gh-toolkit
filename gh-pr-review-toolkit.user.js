@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.20.2
+// @version      0.20.3
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -997,7 +997,9 @@
       else if (c === "?") source += "[^/]";
       else source += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
-    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${source}(?:/.*)?$`);
+    // A trailing /* matches files directly in that directory, not deeper (GitHub's CODEOWNERS docs).
+    const deeper = body.endsWith("/*") && !body.endsWith("**/*") ? "" : "(?:/.*)?";
+    return new RegExp(`^${anchored ? "" : "(?:.*/)?"}${source}${deeper}$`);
   };
 
   const parseCodeowners = (text) =>
@@ -1141,6 +1143,13 @@
       return { ...group, status, approvedBy, changesBy, requested };
     });
   };
+
+  // Owners GitHub says it's waiting on that no open group names: the toolkit's CODEOWNERS view has drifted from GitHub's
+  // (a different branch's file, a pattern read differently), and GitHub's list is the one that blocks the merge.
+  const unmatchedWaiting = (requirement, groups) =>
+    requirement?.codeownersPending
+      ? requirement.waitingOn.filter((name) => !groups.some((g) => (g.status === "waiting" || g.status === "changes") && g.owners.some((owner) => ownerMatches(owner, name))))
+      : [];
   // The fewest approvals that clear every group: each step is a set of interchangeable owners (any one of them will do) and the groups that step clears.
   // Exact for up to maxExact approvals, greedy beyond that.
   const fastestPath = (allGroups, maxExact = 4) => {
@@ -1178,6 +1187,14 @@
       steps.push({ owners: owners.filter((o) => clears.every((g) => g.owners.includes(o))), groups: clears });
     }
     return steps;
+  };
+
+  // The code-owner approvals still needed: the fastest path through the open groups, then any owners GitHub waits on
+  // that no open group names. GitHub's "and/or" means any one of those will do, so they share one step.
+  const stepsToUnblock = (requirement, groups) => {
+    const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
+    const unmatched = unmatchedWaiting(requirement, groups);
+    return [...fastestPath(open), ...(unmatched.length ? [{ owners: unmatched, groups: [], fromGitHub: true }] : [])];
   };
   // #endregion required-reviews-core
 
@@ -3209,7 +3226,9 @@
     const more = owners.length - shown.length;
     const you = owners.some((o) => mine.includes(o));
     const how = team ? "Any member" : single ? "This person" : `Any one of ${owners.length} ${owners.every((o) => o.includes("/")) ? "teams" : "owners"}`;
-    const clears = step.groups.length === open ? "every waiting group" : `${step.groups.length} of ${open} waiting groups`;
+    const clears = step.fromGitHub
+      ? "GitHub is waiting on this code owner review"
+      : `clears ${step.groups.length === open ? "every waiting group" : `${step.groups.length} of ${open} waiting groups`}`;
     return h(
       "div",
       { class: "prr-path-row", title: owners.map((o) => `@${o}`).join("\n") },
@@ -3224,9 +3243,9 @@
           more ? h("span", { class: "prr-muted" }, ` and ${more} more`) : null,
           you ? h("span", { class: "prr-label prr-label-accent" }, "You") : null,
         ),
-        h("span", { class: "prr-path-how" }, `${how}, clears ${clears}`),
+        h("span", { class: "prr-path-how" }, `${how}, ${clears}`),
       ),
-      h("span", { class: "prr-explain-count" }, plural(files, "file")),
+      step.fromGitHub ? null : h("span", { class: "prr-explain-count" }, plural(files, "file")),
     );
   };
 
@@ -3240,7 +3259,8 @@
     const listed = sidebar ? sidebarReviewers(sidebar).map((r) => r.name) : [];
     const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
     const rest = groups.filter((g) => !open.includes(g));
-    const steps = fastestPath(open);
+    const unmatched = unmatchedWaiting(requirement, groups);
+    const steps = stepsToUnblock(requirement, groups);
     const key = steps.length && steps[0].groups.length > 1 ? steps[0].owners : [];
     const authored = Boolean(data?.mergeBox?.pullRequest?.viewerDidAuthor);
     const me = [...myOwnerSet()];
@@ -3293,7 +3313,7 @@
         }
         top.push(h("div", { class: "prr-path" }, ...rows));
         const notes = [];
-        const clearsAll = myGroups.length > 0 && myGroups.length === open.length;
+        const clearsAll = myGroups.length > 0 && myGroups.length === open.length && !unmatched.length;
         const othersBlock = blockers.some((login) => !me.some((m) => ownerMatches(login, m)));
         if (clearsAll && total === 1 && !othersBlock) {
           top.push(
@@ -3433,7 +3453,7 @@
           h("span", { class: "prr-muted" }, `${g.files.length} file${g.files.length === 1 ? "" : "s"}`),
         ),
       ),
-      anyoneShort && !missing.length && !groups.some((g) => g.status === "waiting")
+      anyoneShort && !missing.length && !groups.some((g) => g.status === "waiting") && !requirement.codeownersPending
         ? h("div", { class: "prr-muted" }, `${anyoneShort} more approval${anyoneShort === 1 ? "" : "s"} needed from anyone with write access`)
         : null,
     );
@@ -3459,8 +3479,7 @@
       if (!requirement && !groups.length) return null;
       if (!requirement) text = "No review rules on this branch";
       else {
-        const open = groups.filter((g) => g.status === "waiting" || g.status === "changes");
-        const { total } = approvalsNeeded(requirement, fastestPath(open));
+        const { total } = approvalsNeeded(requirement, stepsToUnblock(requirement, groups));
         if (requirement.changesBy.length) [text, tone] = ["Changes requested", "bad"];
         else if (total) [text, tone] = [`${NUMBER_WORDS[total] ?? total} approval${total === 1 ? "" : "s"} needed`, "bad"];
         else [text, tone] = requirement.unmet ? ["Review rules unmet", "warn"] : ["Requirements met", "done"];
