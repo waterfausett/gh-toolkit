@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.20.1
+// @version      0.20.2
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -1056,7 +1056,14 @@
     }
     if (!rules.length) return null;
     const reasons = [...new Set(rules.flatMap((rule) => rule.metadata.failureReasons ?? []))];
+    // Latest reviews still asking for changes from someone with write access: GitHub won't merge past them, however many approvals there are.
+    const changesBy = (mergeBox?.pullRequest?.latestOpinionatedReviews ?? [])
+      .filter((review) => review.state === "CHANGES_REQUESTED" && review.authorCanPushToRepository !== false)
+      .map((review) => normOwner(review.author?.login))
+      .filter(Boolean);
     return {
+      unmet: rules.some((rule) => rule.result === "FAILED"),
+      changesBy,
       required: Math.max(...rules.map((rule) => rule.metadata.requiredReviewers)),
       approved: Math.max(...rules.map((rule) => rule.metadata.approvedReviewers ?? 0)),
       requiresCodeowners: rules.some((rule) => rule.metadata.requiresCodeowners),
@@ -1216,7 +1223,8 @@
       mergeBox = (await mergeBoxFor(method)) ?? mergeBox;
       store.set(methodKey, method);
     }
-    if (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN") return null;
+    // merge_box doesn't always say a PR is closed, and then it has no rules to report; the header's state label does.
+    if (prDoneOnPage() || (mergeBox?.pullRequest?.state && mergeBox.pullRequest.state !== "OPEN")) return null;
     if (!mergeBox?.mergeRequirements) return { error: true };
     return hasMergeConflict(mergeBox) ? { conflict: true } : { mergeBox, reviewRequests };
   };
@@ -3269,10 +3277,24 @@
     } else if (!requirement) top.push(h("p", { class: "prr-explain-lede" }, "This branch has no review rules, so no approvals are required to merge."));
     else {
       const { short, ownersNeeded, total } = approvalsNeeded(requirement, steps);
-      if (!total) top.push(h("p", { class: "prr-explain-lede prr-explain-done" }, "Review requirements are met."));
-      else {
+      const blockers = requirement.changesBy;
+      const myBlock = blockers.some((login) => me.some((m) => ownerMatches(login, m)));
+      if (blockers.length) {
+        const one = blockers.length === 1;
+        top.push(
+          h("p", { class: "prr-explain-lede" }, `Changes requested by ${blockers.map((login) => `@${login}`).join(", ")}`),
+          h(
+            "p",
+            { class: "prr-muted" },
+            `GitHub won't merge while ${one ? "that review stands" : "those reviews stand"}, however many approvals there are. ${one ? "It clears" : "Each clears"} when ${one ? "they approve" : "its reviewer approves"} or the review is dismissed.${myBlock ? " One of them is yours: approving clears it." : ""}`,
+          ),
+        );
+      }
+      if (!total && !blockers.length && !requirement.unmet) top.push(h("p", { class: "prr-explain-lede prr-explain-done" }, "Review requirements are met."));
+      else if (!total && !blockers.length) top.push(h("p", { class: "prr-explain-lede" }, "GitHub still reports the review rules as unmet; see what it says below."));
+      else if (total) {
         const count = NUMBER_WORDS[total] ?? String(total);
-        top.push(h("p", { class: "prr-explain-lede" }, `${count} approval${total === 1 ? "" : "s"} will unblock this`));
+        top.push(h("p", { class: "prr-explain-lede" }, blockers.length ? `${count} more approval${total === 1 ? "" : "s"} needed too` : `${count} approval${total === 1 ? "" : "s"} will unblock this`));
         const rows = (requirement.codeownersPending ? steps : []).map((step) => pathRow(step, { open: open.length, mine }));
         if (short > ownersNeeded) {
           rows.push(
@@ -3292,7 +3314,8 @@
         top.push(h("div", { class: "prr-path" }, ...rows));
         const notes = [];
         const clearsAll = myGroups.length > 0 && myGroups.length === open.length && !unmatched.length;
-        if (clearsAll && total === 1) {
+        const othersBlock = blockers.some((login) => !me.some((m) => ownerMatches(login, m)));
+        if (clearsAll && total === 1 && !othersBlock) {
           top.push(
             h(
               "div",
@@ -3303,7 +3326,8 @@
           );
         } else {
           if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
-          if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
+          if (clearsAll && othersBlock) notes.push("Your approval would clear every waiting group.");
+          else if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
           else if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "waiting group")}.`);
         }
         if (notes.length) top.push(h("p", { class: "prr-explain-note" }, notes.join(" ")));
@@ -3383,6 +3407,12 @@
   const decorateReviewers = () => {
     const sidebar = config.features.requiredReviews && state.pr ? reviewersSidebar() : null;
     if (!sidebar) return;
+    // A merged or closed PR has no merge requirements left to explain.
+    if (prDoneOnPage()) {
+      sidebar.querySelector(".prr-rev-explain")?.remove();
+      document.querySelectorAll(".prr-rev-missing").forEach((el) => el.remove());
+      return;
+    }
     const listed = sidebarReviewers(sidebar);
     const names = listed.map((r) => r.name).sort().join();
     if (sidebarNames.key === state.pr.key && sidebarNames.names !== names && state.reviewData) refreshReviewDataSoon(state.pr);
@@ -3437,7 +3467,7 @@
 
   // One line in the panel; the ? dialog has the detail, so the line opens it.
   const requiredReviewsSection = () => {
-    const data = config.features.requiredReviews ? state.reviewData : null;
+    const data = config.features.requiredReviews && !prDoneOnPage() ? state.reviewData : null;
     if (!data) return null;
     let text;
     let tone = "muted";
@@ -3450,7 +3480,9 @@
       if (!requirement) text = "No review rules on this branch";
       else {
         const { total } = approvalsNeeded(requirement, stepsToUnblock(requirement, groups));
-        [text, tone] = total ? [`${NUMBER_WORDS[total] ?? total} approval${total === 1 ? "" : "s"} needed`, "bad"] : ["Requirements met", "done"];
+        if (requirement.changesBy.length) [text, tone] = ["Changes requested", "bad"];
+        else if (total) [text, tone] = [`${NUMBER_WORDS[total] ?? total} approval${total === 1 ? "" : "s"} needed`, "bad"];
+        else [text, tone] = requirement.unmet ? ["Review rules unmet", "warn"] : ["Requirements met", "done"];
       }
     }
     return inlineSection(
@@ -4417,6 +4449,10 @@
   // Both headers have a compact copy GitHub pins to the top once the real one scrolls away; .gh-header-sticky is the classic one.
   const PR_STATE_LABEL = "[data-component='StateLabel'][data-status], .gh-header-meta .State, .gh-header-sticky .State";
   const prIsDone = (label) => /merged|closed/i.test(label.dataset.status ?? label.className);
+  const prDoneOnPage = () => {
+    const label = document.querySelector(PR_STATE_LABEL);
+    return Boolean(label && prIsDone(label));
+  };
 
   // The first laid-out label outside the pinned copy gets the labelled buttons; every other one gets icons only.
   const isMainStateLabel = (label) => label.getClientRects().length > 0 && !label.closest(".gh-header-sticky") && ![...ancestors(label)].some(isPinned);
