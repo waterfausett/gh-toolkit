@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GitHub PR Review Toolkit
 // @namespace    https://github.com/waterfausett
-// @version      0.20.3
+// @version      0.20.4
 // @description  Viewed-state across pushes, thread navigation, noise hiding, ownership, ticket chips, snippets and stats panel for GitHub PRs.
 // @updateURL    https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
 // @downloadURL  https://raw.githubusercontent.com/waterfausett/gh-toolkit/master/gh-pr-review-toolkit.user.js
@@ -1196,6 +1196,20 @@
     const unmatched = unmatchedWaiting(requirement, groups);
     return [...fastestPath(open), ...(unmatched.length ? [{ owners: unmatched, groups: [], fromGitHub: true }] : [])];
   };
+
+  // Where the viewer stands, from merge_box's viewer* flags. Dismissing reviews takes write access, so it stands in for
+  // "their approval counts"; where a rule limits who can dismiss, it reads false and the dialog just says less.
+  const viewerStanding = (mergeBox, login) => {
+    const pr = mergeBox?.pullRequest ?? {};
+    const author = pr.viewerDidAuthor === true;
+    const approved = Boolean(login) && (pr.latestOpinionatedReviews ?? []).some((review) => review.state === "APPROVED" && normOwner(review.author?.login) === normOwner(login));
+    return { author, approved, canApprove: !author && !approved && pr.viewerCanDismissReviews === true, canBypass: pr.viewerCanAdminBypassMergeRequirements === true };
+  };
+
+  // Approvals still needed once the viewer approves; null when their approval wouldn't count. A code owner's approval also
+  // counts toward the overall number, so clearing every waiting group takes one off it too.
+  const leftAfterMine = ({ short, ownersNeeded, clearsAll, canApprove }) =>
+    canApprove || clearsAll ? Math.max(short - 1, clearsAll ? 0 : ownersNeeded) : null;
   // #endregion required-reviews-core
 
   const PAGE_DATA_HEADERS = { Accept: "application/json", "X-Requested-With": "XMLHttpRequest", "GitHub-Verified-Fetch": "true" };
@@ -3266,6 +3280,7 @@
     const me = [...myOwnerSet()];
     const mine = authored ? [] : open.flatMap((g) => g.owners).filter((owner, i, all) => all.indexOf(owner) === i && me.some((m) => ownerMatches(owner, m)));
     const myGroups = open.filter((g) => g.owners.some((owner) => mine.includes(owner)));
+    const standing = viewerStanding(data?.mergeBox, document.querySelector("meta[name='user-login']")?.content);
 
     const top = [];
     if (data?.error) top.push(h("p", { class: "prr-explain-lede" }, "Couldn't read GitHub's merge requirements for this PR. Refresh the panel (↻) to try again."));
@@ -3305,7 +3320,12 @@
               h(
                 "span",
                 { class: "prr-path-body" },
-                h("span", { class: "prr-path-who" }, `${plural(short - ownersNeeded, "more approval")}`),
+                h(
+                  "span",
+                  { class: "prr-path-who" },
+                  `${plural(short - ownersNeeded, "more approval")}`,
+                  standing.canApprove ? h("span", { class: "prr-label prr-label-accent" }, "You") : null,
+                ),
                 h("span", { class: "prr-path-how" }, "From anyone with write access"),
               ),
             ),
@@ -3315,7 +3335,8 @@
         const notes = [];
         const clearsAll = myGroups.length > 0 && myGroups.length === open.length && !unmatched.length;
         const othersBlock = blockers.some((login) => !me.some((m) => ownerMatches(login, m)));
-        if (clearsAll && total === 1 && !othersBlock) {
+        const left = leftAfterMine({ short, ownersNeeded, clearsAll, canApprove: standing.canApprove });
+        if (left === 0 && !othersBlock) {
           top.push(
             h(
               "div",
@@ -3327,8 +3348,12 @@
         } else {
           if (ownersNeeded && short <= ownersNeeded) notes.push(`These also count toward the ${plural(requirement.required, "approval")} the branch requires.`);
           if (clearsAll && othersBlock) notes.push("Your approval would clear every waiting group.");
-          else if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(total - 1, "more approval")} from anyone with write access would unblock this.`);
+          else if (clearsAll) notes.push(`Your approval would clear every waiting group; ${plural(left, "more approval")} from anyone with write access would unblock this.`);
           else if (myGroups.length) notes.push(`Your approval would clear ${myGroups.length} of ${plural(open.length, "waiting group")}.`);
+          else if (left !== null && left < total) notes.push(othersBlock ? "Your approval counts toward these." : `Your approval counts toward these; ${plural(left, "more approval")} would unblock this.`);
+          else if (left !== null && short) notes.push("Your approval wouldn't change this: it's the code owners above who are needed.");
+          if (standing.author) notes.push(`You wrote this PR, so your approval doesn't count.${standing.canBypass ? " As an admin, you can bypass the rules and merge anyway." : ""}`);
+          else if (standing.approved) notes.push("Your approval is already counted.");
         }
         if (notes.length) top.push(h("p", { class: "prr-explain-note" }, notes.join(" ")));
       }

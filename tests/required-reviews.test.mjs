@@ -11,7 +11,7 @@ const region = (name) => {
 };
 const line = (name) => source.match(new RegExp(`^\\s*const ${name} = [\\s\\S]*?^  };$`, "m"))[0];
 const core = new Function(
-  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath, hasMergeConflict, unmatchedWaiting, stepsToUnblock };`,
+  `${line("codeownersRegex")}\n${line("parseCodeowners")}\n${region("required-reviews-core")}\nreturn { parseCodeowners, parseWaitingOn, reviewRequirement, codeOwnerGroups, ownerMatches, allowedMergeMethod, fastestPath, hasMergeConflict, unmatchedWaiting, stepsToUnblock, viewerStanding, leftAfterMine };`,
 )();
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/required-reviews/${name}`, import.meta.url), "utf8"));
 
@@ -268,4 +268,34 @@ test("approved merge box: rules pass, no changes requested", () => {
   assert.equal(r.unmet, false);
   assert.deepEqual(r.changesBy, []);
   assert.equal(core.reviewRequirement(fixture("merge-box-no-codeowner.json")).unmet, true);
+});
+
+test("viewer standing: the author's approval never counts, and admins can bypass", () => {
+  const s = core.viewerStanding({ pullRequest: { viewerDidAuthor: true, viewerCanDismissReviews: true, viewerCanAdminBypassMergeRequirements: true } }, "waterfausett");
+  assert.deepEqual(s, { author: true, approved: false, canApprove: false, canBypass: true });
+});
+
+test("viewer standing: write access counts until the viewer has approved", () => {
+  const mergeBox = (reviews) => ({ pullRequest: { viewerDidAuthor: false, viewerCanDismissReviews: true, latestOpinionatedReviews: reviews } });
+  assert.equal(core.viewerStanding(mergeBox([]), "alice").canApprove, true);
+  const done = core.viewerStanding(mergeBox([{ state: "APPROVED", author: { login: "Alice" } }]), "alice");
+  assert.equal(done.approved, true);
+  assert.equal(done.canApprove, false);
+  assert.equal(core.viewerStanding(mergeBox([{ state: "CHANGES_REQUESTED", author: { login: "alice" } }]), "alice").canApprove, true);
+  assert.equal(core.viewerStanding({ pullRequest: { viewerCanDismissReviews: false } }, "alice").canApprove, false);
+  assert.equal(core.viewerStanding(undefined, "alice").canApprove, false);
+});
+
+test("left after mine: what the viewer's approval leaves", () => {
+  // One approval from anyone with write access, and the viewer has it.
+  assert.equal(core.leftAfterMine({ short: 1, ownersNeeded: 0, clearsAll: false, canApprove: true }), 0);
+  assert.equal(core.leftAfterMine({ short: 2, ownersNeeded: 0, clearsAll: false, canApprove: true }), 1);
+  // A code owner approval is still needed and the viewer isn't one.
+  assert.equal(core.leftAfterMine({ short: 1, ownersNeeded: 1, clearsAll: false, canApprove: true }), 1);
+  assert.equal(core.leftAfterMine({ short: 2, ownersNeeded: 1, clearsAll: false, canApprove: true }), 1);
+  // The viewer's approval clears every waiting group.
+  assert.equal(core.leftAfterMine({ short: 1, ownersNeeded: 1, clearsAll: true, canApprove: false }), 0);
+  assert.equal(core.leftAfterMine({ short: 2, ownersNeeded: 1, clearsAll: true, canApprove: true }), 1);
+  // No write access and no group of theirs: their approval doesn't count.
+  assert.equal(core.leftAfterMine({ short: 1, ownersNeeded: 0, clearsAll: false, canApprove: false }), null);
 });
